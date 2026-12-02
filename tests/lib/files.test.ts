@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -104,5 +105,27 @@ describe('resolveBuildPath', () => {
     expect(res.filePath.endsWith('.zip')).toBe(true);
     expect(fs.existsSync(res.filePath)).toBe(true);
     expect(res.sizeBytes).toBeGreaterThan(0);
+  });
+
+  // An unpacked .app must still run: the executable keeps its mode and a
+  // symlink stays a symlink instead of becoming a copy of its target.
+  const zipinfo = process.platform === 'win32' ? it.skip : it;
+  zipinfo('keeps modes, nesting and symlinks in the zip', async () => {
+    const dir = path.join(workDir, 'App.app');
+    fs.mkdirSync(path.join(dir, 'Frameworks'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'App'), 'binary');
+    fs.chmodSync(path.join(dir, 'App'), 0o755);
+    fs.writeFileSync(path.join(dir, 'Frameworks', 'Lib'), 'lib');
+    fs.symlinkSync('Frameworks/Lib', path.join(dir, 'Current'));
+
+    const res = await resolveBuildPath(dir);
+    const listing = execFileSync('zipinfo', [res.filePath], {
+      encoding: 'utf8',
+    });
+
+    expect(listing).toMatch(/^-rwxr-xr-x .* App$/m);
+    expect(listing).toMatch(/^l.* Current$/m);
+    expect(listing).toMatch(/ Frameworks\/Lib$/m);
+    expect(listing).not.toMatch(/__MACOSX|App\.app\//);
   });
 });

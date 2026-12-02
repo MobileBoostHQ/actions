@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as glob from '@actions/glob';
-import archiver from 'archiver';
+import { ZipFile } from 'yazl';
 import { InvalidInputError } from './errors';
 import { logger } from './logger';
 
@@ -89,17 +89,47 @@ function zipDirectory(dir: string): Promise<string> {
   logger.info(`Zipping directory ${dir} -> ${zipPath}`);
 
   return new Promise<string>((resolve, reject) => {
+    const zip = new ZipFile();
     const output = fs.createWriteStream(zipPath);
-    const archive = archiver('zip', { zlib: { level: 6 } });
-
     output.on('close', () => resolve(zipPath));
-    archive.on('warning', (err) => logger.warning(`archiver: ${err.message}`));
-    archive.on('error', (err: Error) => reject(err));
-
-    archive.pipe(output);
-    // `false` puts the directory's contents at the archive root. archiver does
-    // not create __MACOSX/ entries, so the zip stays clean.
-    archive.directory(dir, false);
-    void archive.finalize();
+    output.on('error', reject);
+    zip.outputStream.on('error', reject);
+    zip.outputStream.pipe(output);
+    try {
+      // The directory's contents go at the archive root, with no __MACOSX/
+      // entries, so an unpacked .app looks exactly like the one that was built.
+      addDirectory(zip, dir, '');
+      zip.end();
+    } catch (err) {
+      reject(err);
+    }
   });
+}
+
+/**
+ * Adds `dir` to the archive under `prefix`, keeping what an app bundle needs
+ * to run once unpacked: file modes (the executable bit) and symlinks as
+ * symlinks rather than copies of what they point at.
+ */
+function addDirectory(zip: ZipFile, dir: string, prefix: string): void {
+  const entries = fs
+    .readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const abs = path.join(dir, entry.name);
+    // Zip entry names always use forward slashes, whatever the runner OS.
+    const name = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const stat = fs.lstatSync(abs);
+    if (stat.isSymbolicLink()) {
+      zip.addBuffer(Buffer.from(fs.readlinkSync(abs)), name, {
+        mode: stat.mode,
+        mtime: stat.mtime,
+      });
+    } else if (stat.isDirectory()) {
+      zip.addEmptyDirectory(name, { mode: stat.mode, mtime: stat.mtime });
+      addDirectory(zip, abs, name);
+    } else if (stat.isFile()) {
+      zip.addFile(abs, name, { mode: stat.mode, mtime: stat.mtime });
+    }
+  }
 }
