@@ -24,9 +24,13 @@ inputs:
       collide. Set this only when several jobs must share one tunnel.
     required: false
   version:
-    description: 'Pin a binary version, e.g. `v0.2.2`. Defaults to the latest release.'
+    description: |
+      The mb-local release to install. Defaults to the release this version of
+      the action pins, whose SHA-256 checksums are built into the action. Any
+      other value (a release such as `v0.3.2`, or `latest`) is verified against
+      the checksums published with it.
     required: false
-    default: 'latest'
+    default: 'v0.3.2'
   wait-for-ready:
     description: 'How long to wait for the tunnel to become usable before failing the step.'
     required: false
