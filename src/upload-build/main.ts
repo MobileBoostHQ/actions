@@ -10,6 +10,8 @@ import { uploadBuild, UploadOutcome } from './upload';
 async function run(): Promise<void> {
   try {
     const apiKey = core.getInput('api-key', { required: true });
+    // Masked even when the workflow passes it from a variable, not a secret.
+    core.setSecret(apiKey);
     const organisationId = core.getInput('organisation-id', { required: true });
     const buildPath = core.getInput('build-path', { required: true });
     const metadataInput = core.getInput('metadata');

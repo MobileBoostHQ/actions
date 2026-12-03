@@ -21,6 +21,8 @@ import { parseAppTarget } from './target';
 async function run(): Promise<void> {
   try {
     const apiKey = core.getInput('api-key', { required: true });
+    // Masked even when the workflow passes it from a variable, not a secret.
+    core.setSecret(apiKey);
     const organisationId = core.getInput('organisation-id', { required: true });
     const app = parseAppTarget({
       buildId: core.getInput('build-id'),

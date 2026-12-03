@@ -2,14 +2,21 @@ import * as core from '@actions/core';
 
 import { MobileBoostError } from '../lib/errors';
 import { logger } from '../lib/logger';
-import { defaultTunnelName, installBinary, startTunnel } from './tunnel';
+import {
+  PINNED_VERSION,
+  defaultTunnelName,
+  installBinary,
+  startTunnel,
+} from './tunnel';
 
 const DOCS_CI = 'https://docs.mobileboost.io/test-agent/local-testing-ci';
 
 async function run(): Promise<void> {
   try {
     const apiKey = core.getInput('api-key', { required: true });
-    const version = core.getInput('version') || 'latest';
+    // Masked even when the workflow passes it from a variable, not a secret.
+    core.setSecret(apiKey);
+    const version = core.getInput('version').trim() || PINNED_VERSION;
     const waitForReady = core.getInput('wait-for-ready') || '60s';
     const onlyHosts = core.getInput('only-hosts').trim();
     const excludeHosts = core.getInput('exclude-hosts').trim();

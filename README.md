@@ -24,6 +24,39 @@ test runs, or run tests against a build you uploaded in an earlier job.
 
 ---
 
+## Security
+
+- **No GitHub permissions.** None of the actions use `GITHUB_TOKEN`. The job
+  needs only what your other steps need, typically `permissions: contents: read`
+  for `actions/checkout`.
+- **What leaves the runner.** `upload-build` sends the file at `build-path`,
+  your organisation ID, the `metadata` you pass and the CI context (repository,
+  branch, commit SHA, event name, pull request number). `run-tests` sends the
+  test selection and run options. Both talk only to `api-url`
+  (`https://api.mobileboost.io` by default), over HTTPS, with the API key as a
+  bearer token. `setup-local-tunnel` additionally downloads the `mb-local`
+  binary from `get.mobileboost.io` and refuses to run it unless its SHA-256
+  matches the checksum built into the action.
+- **The API key** is masked in logs, sent only as an `Authorization` header and,
+  for `setup-local-tunnel`, handed to `mb-local` through its environment, never
+  on a command line. `mb-local` gets only the environment variables it uses, not
+  the rest of your job's environment.
+- **Pin by commit SHA** if your policy requires immutable dependencies:
+  `uses: MobileBoostHQ/actions/run-tests@<full commit sha> # v1.10.1`.
+  `@v1` follows every `v1.x.x` release. Dependabot can keep a SHA pin current.
+- **Pull requests from forks.** On `pull_request`, GitHub does not give fork
+  pull requests your secrets, so the API key is empty there. Build and test
+  forks without secrets, and run the MobileBoost steps on trusted code, for
+  example after merging to a protected branch. Do not switch to
+  `pull_request_target` and check out the pull request head to get the key:
+  that runs untrusted code with your secrets.
+- **Self-hosted runners** (needed for `setup-local-tunnel`) should not run
+  workflows from public forks, since that code would run inside your network.
+- **Tunnels:** set `only-hosts` so the tunnel can reach only the hosts your
+  tests need.
+
+---
+
 ## Quick start
 
 ```yaml
@@ -465,14 +498,14 @@ jobs must deliberately share one.
 
 ### Inputs
 
-| Input            | Required | Description                                                                                                                         |
-| ---------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `api-key`        | Yes      | MobileBoost API key. Read-only keys cannot open tunnels.                                                                            |
-| `only-hosts`     | No       | Comma-separated hosts the tunnel may reach. Strongly recommended: anything not listed is refused on the runner rather than carried. |
-| `exclude-hosts`  | No       | Hosts it may never reach. Wins over `only-hosts`.                                                                                   |
-| `tunnel-name`    | No       | Override the generated per-job name.                                                                                                |
-| `version`        | No       | Pin a binary version, e.g. `v0.2.3`. Defaults to the latest release.                                                                |
-| `wait-for-ready` | No       | How long to wait for the tunnel to become usable. Defaults to `60s`.                                                                |
+| Input            | Required | Description                                                                                                                                                    |
+| ---------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `api-key`        | Yes      | MobileBoost API key. Read-only keys cannot open tunnels.                                                                                                       |
+| `only-hosts`     | No       | Comma-separated hosts the tunnel may reach. Strongly recommended: anything not listed is refused on the runner rather than carried.                            |
+| `exclude-hosts`  | No       | Hosts it may never reach. Wins over `only-hosts`.                                                                                                              |
+| `tunnel-name`    | No       | Override the generated per-job name.                                                                                                                           |
+| `version`        | No       | The `mb-local` release. Defaults to the one this action pins and verifies against built-in checksums. Others are checked against their published `SHA256SUMS`. |
+| `wait-for-ready` | No       | How long to wait for the tunnel to become usable. Defaults to `60s`.                                                                                           |
 
 ### Outputs
 
