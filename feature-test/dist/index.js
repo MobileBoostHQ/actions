@@ -34683,9 +34683,10 @@ void run();
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.MIN_READ_INTERVAL_MS = void 0;
+exports.NOT_FOUND_GRACE_MS = exports.MIN_READ_INTERVAL_MS = void 0;
 exports.waitFor = waitFor;
 const client_1 = __nccwpck_require__(7072);
+const errors_1 = __nccwpck_require__(7268);
 const logger_1 = __nccwpck_require__(2415);
 const report_1 = __nccwpck_require__(9635);
 /**
@@ -34695,15 +34696,31 @@ const report_1 = __nccwpck_require__(9635);
  * minute and a half would be a tight loop of requests.
  */
 exports.MIN_READ_INTERVAL_MS = 10_000;
+/** How long after the start a "not found" means "not written yet". */
+exports.NOT_FOUND_GRACE_MS = 120_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /** Long-polls until the test finishes or the budget runs out. */
 async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
-    const deadline = now() + budgetMs;
+    const startedAt = now();
+    const deadline = startedAt + budgetMs;
     let last = '';
     for (;;) {
         const readAt = now();
         const left = Math.floor((deadline - readAt) / 1000);
-        const state = await read(id, Math.max(0, Math.min(client_1.FEATURE_TEST_WAIT_SECONDS, left)));
+        let state;
+        try {
+            state = await read(id, Math.max(0, Math.min(client_1.FEATURE_TEST_WAIT_SECONDS, left)));
+        }
+        catch (err) {
+            // The test's record is written a moment after the start answers, so a
+            // read right after it can find nothing yet. Later, a 404 is real.
+            const young = now() - startedAt < exports.NOT_FOUND_GRACE_MS;
+            if (!(err instanceof errors_1.ApiError && err.statusCode === 404 && young)) {
+                throw err;
+            }
+            await pause(exports.MIN_READ_INTERVAL_MS);
+            continue;
+        }
         if (state.status !== last) {
             logger_1.logger.info(`Status: ${state.status}`);
             last = state.status;

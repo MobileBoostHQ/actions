@@ -1,4 +1,5 @@
 import { FEATURE_TEST_WAIT_SECONDS } from '../lib/client';
+import { ApiError } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { FeatureTestState } from '../lib/types';
 import { isFinished } from './report';
@@ -11,6 +12,9 @@ import { isFinished } from './report';
  */
 export const MIN_READ_INTERVAL_MS = 10_000;
 
+/** How long after the start a "not found" means "not written yet". */
+export const NOT_FOUND_GRACE_MS = 120_000;
+
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -22,15 +26,28 @@ export async function waitFor(
   now: () => number = Date.now,
   pause: (ms: number) => Promise<void> = sleep,
 ): Promise<{ state: FeatureTestState; timedOut: boolean }> {
-  const deadline = now() + budgetMs;
+  const startedAt = now();
+  const deadline = startedAt + budgetMs;
   let last = '';
   for (;;) {
     const readAt = now();
     const left = Math.floor((deadline - readAt) / 1000);
-    const state = await read(
-      id,
-      Math.max(0, Math.min(FEATURE_TEST_WAIT_SECONDS, left)),
-    );
+    let state: FeatureTestState;
+    try {
+      state = await read(
+        id,
+        Math.max(0, Math.min(FEATURE_TEST_WAIT_SECONDS, left)),
+      );
+    } catch (err) {
+      // The test's record is written a moment after the start answers, so a
+      // read right after it can find nothing yet. Later, a 404 is real.
+      const young = now() - startedAt < NOT_FOUND_GRACE_MS;
+      if (!(err instanceof ApiError && err.statusCode === 404 && young)) {
+        throw err;
+      }
+      await pause(MIN_READ_INTERVAL_MS);
+      continue;
+    }
     if (state.status !== last) {
       logger.info(`Status: ${state.status}`);
       last = state.status;

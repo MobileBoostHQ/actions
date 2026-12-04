@@ -13,7 +13,11 @@ import {
   readPullRequest,
 } from '../../src/feature-test/brief';
 import { PullRequestComment } from '../../src/feature-test/comment';
-import { MIN_READ_INTERVAL_MS, waitFor } from '../../src/feature-test/poll';
+import {
+  MIN_READ_INTERVAL_MS,
+  NOT_FOUND_GRACE_MS,
+  waitFor,
+} from '../../src/feature-test/poll';
 import {
   COMMENT_MARKER,
   failedMarkdown,
@@ -517,5 +521,50 @@ describe('review fixes', () => {
     await expect(
       new PullRequestComment('t', 'o/r', 7, GH).write('x'),
     ).resolves.toBeUndefined();
+  });
+});
+
+describe('a test read right after it started', () => {
+  it('reads again while the record is not written yet', async () => {
+    let clock = 0;
+    let reads = 0;
+    const result = await waitFor(
+      () => {
+        reads++;
+        if (reads === 1) {
+          return Promise.reject(
+            new ApiError(404, 'Not found (404): Feature test not found'),
+          );
+        }
+        return Promise.resolve(
+          state({ status: 'completed', verdict: 'passed' }),
+        );
+      },
+      'ft1',
+      60 * 60_000,
+      () => clock,
+      (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+    );
+    expect(reads).toBe(2);
+    expect(result.state.verdict).toBe('passed');
+  });
+
+  it('takes a late "not found" at its word', async () => {
+    let clock = 0;
+    await expect(
+      waitFor(
+        () => {
+          clock += NOT_FOUND_GRACE_MS + 1;
+          return Promise.reject(new ApiError(404, 'gone'));
+        },
+        'ft1',
+        60 * 60_000,
+        () => clock,
+        noPause,
+      ),
+    ).rejects.toThrow('gone');
   });
 });
