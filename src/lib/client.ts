@@ -5,7 +5,9 @@ import FormData from 'form-data';
 import { ApiError, TimeoutError } from './errors';
 import { logger } from './logger';
 import {
+  AppPlatform,
   AppTarget,
+  FeatureTestState,
   RunStatus,
   SkippedTest,
   TestResult,
@@ -23,6 +25,9 @@ const BACKOFF_MAX_MS = 30_000;
 // Per-request time budgets.
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+// A feature test read is a long poll: the server holds it up to this long.
+export const FEATURE_TEST_WAIT_SECONDS = 40;
+const FEATURE_TEST_READ_TIMEOUT_MS = (FEATURE_TEST_WAIT_SECONDS + 30) * 1000;
 
 export interface UploadBuildOptions {
   filePath: string;
@@ -64,8 +69,33 @@ export type TriggerAutotestRunOptions = AppTarget & {
   tunnelName?: string;
 };
 
+/**
+ * A feature test (POST /feature-tests): a MobileBoost tester explores one
+ * feature on a device from a written brief and reports checks, bugs and a
+ * verdict. Field names are the API's own (camelCase); only fields the caller
+ * set are sent.
+ */
+export interface StartFeatureTestOptions {
+  description: string;
+  /** The build to test. Leave it and bundleId out for the newest build. */
+  buildId?: string;
+  /** An app installed on the organisation's device; needs platform. */
+  bundleId?: string;
+  title?: string;
+  testPlan?: string;
+  context?: string;
+  platform?: AppPlatform;
+  minutes?: number;
+  usePhysicalDevice?: boolean;
+  networkConditions?: Record<string, unknown>;
+  tunnelName?: string;
+}
+
 export interface MobileBoostClient {
   uploadBuild(opts: UploadBuildOptions): Promise<UploadResult>;
+  startFeatureTest(opts: StartFeatureTestOptions): Promise<FeatureTestState>;
+  /** Long-polls up to `waitSeconds` for the test to finish. */
+  getFeatureTest(id: string, waitSeconds?: number): Promise<FeatureTestState>;
   triggerRun(opts: TriggerRunOptions): Promise<TriggerResult>;
   getRunStatus(runId: string): Promise<RunStatus>;
   triggerAutotestRun(opts: TriggerAutotestRunOptions): Promise<TriggerResult>;
@@ -261,6 +291,56 @@ export function createClient(
       };
     },
 
+    async startFeatureTest(
+      opts: StartFeatureTestOptions,
+    ): Promise<FeatureTestState> {
+      const url = `${base}/feature-tests`;
+      const payload: Record<string, unknown> = { description: opts.description };
+      if (opts.buildId) payload['uploadId'] = opts.buildId;
+      if (opts.bundleId) payload['bundleId'] = opts.bundleId;
+      for (const key of [
+        'title',
+        'testPlan',
+        'context',
+        'platform',
+        'minutes',
+        'usePhysicalDevice',
+        'networkConditions',
+        'tunnelName',
+      ] as const) {
+        if (opts[key] !== undefined && opts[key] !== '') payload[key] = opts[key];
+      }
+      // Never retried on a lost answer: a second POST would start (and bill)
+      // a second test. withRetry only retries 5xx and network errors, which a
+      // start that reached the server answers as 502 at most; the price of
+      // not retrying those is a failed step, not a duplicate test.
+      const body = await withRetry(
+        'startFeatureTest',
+        REQUEST_TIMEOUT_MS,
+        () =>
+          http.post(url, JSON.stringify(payload), {
+            ...authHeader,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          }),
+        1,
+      );
+      return normalizeFeatureTest(parseJson(body, url));
+    },
+
+    async getFeatureTest(
+      id: string,
+      waitSeconds = 0,
+    ): Promise<FeatureTestState> {
+      const url = `${base}/feature-tests/${encodeURIComponent(id)}?waitSeconds=${waitSeconds}`;
+      const body = await withRetry(
+        'getFeatureTest',
+        FEATURE_TEST_READ_TIMEOUT_MS,
+        () => http.get(url, { ...authHeader, Accept: 'application/json' }),
+      );
+      return normalizeFeatureTest(parseJson(body, url));
+    },
+
     async getAutotestRunStatus(runId: string): Promise<RunStatus> {
       // Separate path from getRunStatus: /runs/{id} resolves against the suite
       // collection, which knows nothing about autotest runs.
@@ -287,10 +367,11 @@ async function withRetry(
   label: string,
   timeoutMs: number,
   op: () => Promise<RawResponse>,
+  maxAttempts = MAX_ATTEMPTS,
 ): Promise<string> {
   let lastError: Error | undefined;
 
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await withTimeout(label, timeoutMs, op());
       const status = res.message.statusCode ?? 0;
@@ -317,10 +398,10 @@ async function withRetry(
         err instanceof Error ? err : new Error(`Unknown error in ${label}`);
     }
 
-    if (attempt < MAX_ATTEMPTS) {
+    if (attempt < maxAttempts) {
       const delay = backoffDelay(attempt);
       logger.warning(
-        `${label} attempt ${attempt}/${MAX_ATTEMPTS} failed (${lastError.message}). Retrying in ${Math.round(
+        `${label} attempt ${attempt}/${maxAttempts} failed (${lastError.message}). Retrying in ${Math.round(
           delay / 1000,
         )}s…`,
       );
@@ -330,7 +411,7 @@ async function withRetry(
 
   throw (
     lastError ??
-    new ApiError(0, `${label} failed after ${MAX_ATTEMPTS} attempts`)
+    new ApiError(0, `${label} failed after ${maxAttempts} attempts`)
   );
 }
 
@@ -484,6 +565,41 @@ function normalizeSkippedTests(value: unknown): SkippedTest[] {
       detail: asString(obj['detail']),
     };
   });
+}
+
+/** The API's feature test view, defensively: the tester writes most of it. */
+function normalizeFeatureTest(json: Record<string, unknown>): FeatureTestState {
+  const list = (value: unknown): Record<string, unknown>[] =>
+    Array.isArray(value)
+      ? value.filter(
+          (item): item is Record<string, unknown> =>
+            !!item && typeof item === 'object' && !Array.isArray(item),
+        )
+      : [];
+  return {
+    featureTestId: asString(json['featureTestId']),
+    status: asString(json['status']) || 'unknown',
+    feature: asString(json['feature']),
+    reportUrl: asString(json['reportUrl']),
+    verdict: asString(json['verdict']),
+    summary: asString(json['summary']),
+    device: asString(json['device']),
+    elapsedSeconds: asNumber(json['elapsedSeconds']),
+    error: asString(json['error']),
+    checks: list(json['checks']).map((c) => ({
+      expectation: asString(c['expectation']),
+      result: asString(c['result']),
+    })),
+    bugs: list(json['bugs']).map((b) => ({
+      title: asString(b['title']),
+      severity: asString(b['severity']),
+      scope: asString(b['scope']),
+    })),
+    questions: list(json['asked']).map((q) => ({
+      question: asString(q['question']),
+      answer: asString(q['answer']),
+    })),
+  };
 }
 
 function truncate(text: string, max = 500): string {

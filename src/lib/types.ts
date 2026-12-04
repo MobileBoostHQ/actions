@@ -100,3 +100,28 @@ export interface RunStatus {
   /** See `SkippedTest`. Empty for QA Studio suites and older backends. */
   skippedTests: SkippedTest[];
 }
+
+/** A feature test as GET /feature-tests/{id} answers it, normalized. */
+export interface FeatureTestState {
+  featureTestId: string;
+  /**
+   * queued, waiting_for_device, testing, waiting_for_answer, finishing, then
+   * one of completed, incomplete, error, cancelled.
+   */
+  status: string;
+  /** Short name of the feature tested. */
+  feature: string;
+  reportUrl: string;
+  /** passed, failed, blocked or inconclusive once `status` is completed; else empty. */
+  verdict: string;
+  /** The tester's 2-4 sentence account. */
+  summary: string;
+  device: string;
+  elapsedSeconds: number;
+  /** Why it ended without a verdict (status error or incomplete). */
+  error: string;
+  checks: { expectation: string; result: string }[];
+  bugs: { title: string; severity: string; scope: string }[];
+  /** Questions the tester asked, with the answer when one came. */
+  questions: { question: string; answer: string }[];
+}

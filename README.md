@@ -1,10 +1,11 @@
 # MobileBoost GitHub Actions
 
 Run your [MobileBoost](https://mobileboost.io) mobile UI tests straight from CI.
-This repo ships three composable actions:
+This repo ships four composable actions:
 
 - **`upload-build`** — upload an iOS/Android build (`.apk`, `.ipa`, `.zip` or `.tar.gz`) and get back a `build-id`.
 - **`run-tests`** — trigger a test run against an uploaded build, optionally wait for it, and surface pass/fail.
+- **`feature-test`** — have a MobileBoost tester try the feature a pull request changes, on a device, and report the verdict on the pull request.
 - **`setup-local-tunnel`** — open a MobileBoost Local tunnel so the app under test can reach services inside your network, and close it again however the job ends.
 
 They are intentionally separate so you can upload once and fan out into multiple
@@ -328,6 +329,96 @@ steps:
       build-id: ${{ steps.upload.outputs.build-id }}
       tags: smoke
 ```
+
+## `feature-test`
+
+A MobileBoost tester explores the feature a pull request changes, on a phone
+or an emulator, and reports what it checked, the bugs it found and a verdict:
+`passed`, `failed`, `blocked` or `inconclusive`. The pull request's title and
+body are the brief, so describe the change there the way you would for a
+reviewer: what changed, where it is in the app, and what should happen.
+
+A test takes 10 to 50 minutes and counts against your organisation's feature
+test allowance, so start it on purpose rather than on every push: a label, or
+a `/mobileboost test` comment. Text after the command is added to the test
+plan: `/mobileboost test the empty list too`.
+
+```yaml
+name: Feature test
+on:
+  pull_request:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  feature-test:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.label.name == 'mobileboost-test') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/mobileboost test') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    steps:
+      # A comment event checks out the default branch; check out the PR head.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'issue_comment' && format('refs/pull/{0}/head', github.event.issue.number) || '' }}
+
+      # Your build steps that produce an .apk (or an iOS simulator .zip).
+
+      - uses: MobileBoostHQ/actions/upload-build@v1
+        id: upload
+        with:
+          api-key: ${{ secrets.MOBILEBOOST_API_KEY }}
+          organisation-id: ${{ vars.MOBILEBOOST_ORG_ID }}
+          build-path: app/build/outputs/apk/release/*.apk
+
+      - uses: MobileBoostHQ/actions/feature-test@v1
+        with:
+          api-key: ${{ secrets.MOBILEBOOST_API_KEY }}
+          build-id: ${{ steps.upload.outputs.build-id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+```
+
+Comment events run the workflow file on the default branch, so the comment
+trigger works once this workflow is merged there. The `author_association`
+check keeps people outside your organisation from spending your allowance.
+
+### Inputs
+
+| Input                           | Required | Default                   | Description                                                                                                           |
+| ------------------------------- | -------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `api-key`                       | yes      |                           | Full-access MobileBoost API key.                                                                                      |
+| `build-id`                      | no       | newest build              | The build to test, from `upload-build`.                                                                               |
+| `bundle-id` / `platform`        | no       |                           | Test the app installed on your organisation's device instead of a build.                                              |
+| `description`                   | no       | PR title and body         | What changed, where, and what should happen.                                                                          |
+| `title`, `test-plan`, `context` | no       |                           | Name, steps to cover, and anything else the tester should know (accounts, data). The PR link is added to the context. |
+| `minutes`                       | no       | org setting               | How long the tester may test, 5 to 50.                                                                                |
+| `use-physical-device`           | no       | a phone when you have one | `false` for an emulator or simulator.                                                                                 |
+| `network-conditions`            | no       |                           | JSON, e.g. `{"offline": true}`. Emulators and simulators only.                                                        |
+| `tunnel-name`                   | no       |                           | A MobileBoost Local tunnel from `setup-local-tunnel`.                                                                 |
+| `github-token`                  | no       |                           | Comment the result on the PR. Needs `pull-requests: write`.                                                           |
+| `fail-on`                       | no       | `failed,error,incomplete` | Outcomes that fail the job. `blocked` and `inconclusive` only warn by default.                                        |
+| `async`                         | no       | `false`                   | Start the test without waiting.                                                                                       |
+| `timeout-minutes`               | no       | `90`                      | How long to wait; the test continues in MobileBoost after.                                                            |
+
+### Outputs
+
+`feature-test-id`, `report-url`, `status`, `verdict` and `outcome` (the
+verdict, or `error`, `incomplete`, `cancelled` or `timeout`).
+
+### Questions
+
+The tester may ask a question when the brief leaves something open. In CI
+nobody answers: it tests what does not depend on the answer and lists the open
+question in the report. Put accounts, data and flags in the PR body or in
+`context` to avoid that. The API (`POST /feature-tests/{id}/answers`) and the
+Platform MCP can answer while the test runs.
 
 ---
 

@@ -1,0 +1,98 @@
+name: 'MobileBoost — Feature Test'
+description: 'Have a MobileBoost tester try the feature a pull request changes, on a device, and report back.'
+author: 'MobileBoost'
+branding:
+  icon: 'search'
+  color: 'purple'
+inputs:
+  api-key:
+    description: 'MobileBoost API key (mb_live_…), full access. Store as a GitHub secret.'
+    required: true
+  build-id:
+    description: |
+      Build to test, from the upload-build action output. Leave it and
+      bundle-id out to test the newest build uploaded for the platform.
+    required: false
+  bundle-id:
+    description: |
+      Test the app already installed on your organisation's device instead of
+      a build. Requires platform.
+    required: false
+  platform:
+    description: 'ios or android. Required with bundle-id; a build-id test takes it from the build.'
+    required: false
+  description:
+    description: |
+      What changed, where it is in the app, and what should happen. Defaults
+      to the pull request's title and body.
+    required: false
+  title:
+    description: 'A short name for the feature. Defaults to the pull request title.'
+    required: false
+  test-plan:
+    description: |
+      Steps or checks the tester must cover. Text after `/mobileboost test` in
+      a triggering comment is added to it.
+    required: false
+  context:
+    description: |
+      Anything else the tester should know: test accounts, data, feature
+      flags. The pull request link is added automatically.
+    required: false
+  minutes:
+    description: 'How long the tester may test, 5 to 50. Defaults to your organisation setting.'
+    required: false
+  use-physical-device:
+    description: |
+      true for a phone, false for an emulator or simulator. Leave it out for a
+      phone when your organisation has one for the platform, else a virtual
+      device.
+    required: false
+  network-conditions:
+    description: |
+      JSON object that makes the app's network slow, lossy or offline for the
+      whole test, e.g. {"offline": true}. Emulators and simulators only.
+    required: false
+  tunnel-name:
+    description: |
+      A MobileBoost Local tunnel, so the app reaches services inside your
+      network. Take it from the setup-local-tunnel action.
+    required: false
+  github-token:
+    description: |
+      Token to comment the result on the pull request, e.g.
+      secrets.GITHUB_TOKEN with `permissions: pull-requests: write`. Leave it
+      out to report in the job summary only.
+    required: false
+  fail-on:
+    description: |
+      Comma-separated outcomes that fail the job: passed, failed, blocked,
+      inconclusive, error, incomplete, cancelled, timeout.
+    required: false
+    default: 'failed,error,incomplete'
+  async:
+    description: 'true to start the test and not wait for it.'
+    required: false
+    default: 'false'
+  timeout-minutes:
+    description: 'How long to wait for the result. The test keeps running in MobileBoost after.'
+    required: false
+    default: '90'
+  api-url:
+    description: 'MobileBoost API base URL.'
+    required: false
+    default: 'https://api.mobileboost.io'
+outputs:
+  feature-test-id:
+    description: 'The feature test id.'
+  report-url:
+    description: 'Link to the report in the MobileBoost Platform.'
+  status:
+    description: 'completed, incomplete, error or cancelled once finished; the current status otherwise.'
+  verdict:
+    description: 'passed, failed, blocked or inconclusive when the test completed.'
+  outcome:
+    description: 'The verdict, or how the test ended without one (error, incomplete, cancelled, timeout).'
+runs:
+  using: 'node24'
+  main: 'dist/index.js'

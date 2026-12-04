@@ -34289,6 +34289,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.FEATURE_TEST_WAIT_SECONDS = void 0;
 exports.createClient = createClient;
 const fs = __importStar(__nccwpck_require__(9896));
 const path = __importStar(__nccwpck_require__(6928));
@@ -34304,6 +34305,9 @@ const BACKOFF_MAX_MS = 30_000;
 // Per-request time budgets.
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+// A feature test read is a long poll: the server holds it up to this long.
+exports.FEATURE_TEST_WAIT_SECONDS = 40;
+const FEATURE_TEST_READ_TIMEOUT_MS = (exports.FEATURE_TEST_WAIT_SECONDS + 30) * 1000;
 function createClient(apiKey, baseUrl) {
     const base = baseUrl.replace(/\/+$/, '');
     const http = new http_client_1.HttpClient(USER_AGENT);
@@ -34473,6 +34477,42 @@ function createClient(apiKey, baseUrl) {
                 warnings: asStringArray(json['warnings']),
             };
         },
+        async startFeatureTest(opts) {
+            const url = `${base}/feature-tests`;
+            const payload = { description: opts.description };
+            if (opts.buildId)
+                payload['uploadId'] = opts.buildId;
+            if (opts.bundleId)
+                payload['bundleId'] = opts.bundleId;
+            for (const key of [
+                'title',
+                'testPlan',
+                'context',
+                'platform',
+                'minutes',
+                'usePhysicalDevice',
+                'networkConditions',
+                'tunnelName',
+            ]) {
+                if (opts[key] !== undefined && opts[key] !== '')
+                    payload[key] = opts[key];
+            }
+            // Never retried on a lost answer: a second POST would start (and bill)
+            // a second test. withRetry only retries 5xx and network errors, which a
+            // start that reached the server answers as 502 at most; the price of
+            // not retrying those is a failed step, not a duplicate test.
+            const body = await withRetry('startFeatureTest', REQUEST_TIMEOUT_MS, () => http.post(url, JSON.stringify(payload), {
+                ...authHeader,
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+            }), 1);
+            return normalizeFeatureTest(parseJson(body, url));
+        },
+        async getFeatureTest(id, waitSeconds = 0) {
+            const url = `${base}/feature-tests/${encodeURIComponent(id)}?waitSeconds=${waitSeconds}`;
+            const body = await withRetry('getFeatureTest', FEATURE_TEST_READ_TIMEOUT_MS, () => http.get(url, { ...authHeader, Accept: 'application/json' }));
+            return normalizeFeatureTest(parseJson(body, url));
+        },
         async getAutotestRunStatus(runId) {
             // Separate path from getRunStatus: /runs/{id} resolves against the suite
             // collection, which knows nothing about autotest runs.
@@ -34484,9 +34524,9 @@ function createClient(apiKey, baseUrl) {
  * Runs `op` with an overall time budget and retry/backoff. Retries on 5xx and
  * network/timeout errors; never retries 4xx. Returns the response body string.
  */
-async function withRetry(label, timeoutMs, op) {
+async function withRetry(label, timeoutMs, op, maxAttempts = MAX_ATTEMPTS) {
     let lastError;
-    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
             const res = await withTimeout(label, timeoutMs, op());
             const status = res.message.statusCode ?? 0;
@@ -34507,14 +34547,14 @@ async function withRetry(label, timeoutMs, op) {
             lastError =
                 err instanceof Error ? err : new Error(`Unknown error in ${label}`);
         }
-        if (attempt < MAX_ATTEMPTS) {
+        if (attempt < maxAttempts) {
             const delay = backoffDelay(attempt);
-            logger_1.logger.warning(`${label} attempt ${attempt}/${MAX_ATTEMPTS} failed (${lastError.message}). Retrying in ${Math.round(delay / 1000)}s…`);
+            logger_1.logger.warning(`${label} attempt ${attempt}/${maxAttempts} failed (${lastError.message}). Retrying in ${Math.round(delay / 1000)}s…`);
             await sleep(delay);
         }
     }
     throw (lastError ??
-        new errors_1.ApiError(0, `${label} failed after ${MAX_ATTEMPTS} attempts`));
+        new errors_1.ApiError(0, `${label} failed after ${maxAttempts} attempts`));
 }
 function backoffDelay(attempt) {
     const exp = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempt - 1));
@@ -34629,6 +34669,36 @@ function normalizeSkippedTests(value) {
             detail: asString(obj['detail']),
         };
     });
+}
+/** The API's feature test view, defensively: the tester writes most of it. */
+function normalizeFeatureTest(json) {
+    const list = (value) => Array.isArray(value)
+        ? value.filter((item) => !!item && typeof item === 'object' && !Array.isArray(item))
+        : [];
+    return {
+        featureTestId: asString(json['featureTestId']),
+        status: asString(json['status']) || 'unknown',
+        feature: asString(json['feature']),
+        reportUrl: asString(json['reportUrl']),
+        verdict: asString(json['verdict']),
+        summary: asString(json['summary']),
+        device: asString(json['device']),
+        elapsedSeconds: asNumber(json['elapsedSeconds']),
+        error: asString(json['error']),
+        checks: list(json['checks']).map((c) => ({
+            expectation: asString(c['expectation']),
+            result: asString(c['result']),
+        })),
+        bugs: list(json['bugs']).map((b) => ({
+            title: asString(b['title']),
+            severity: asString(b['severity']),
+            scope: asString(b['scope']),
+        })),
+        questions: list(json['asked']).map((q) => ({
+            question: asString(q['question']),
+            answer: asString(q['answer']),
+        })),
+    };
 }
 function truncate(text, max = 500) {
     return text.length > max ? `${text.slice(0, max)}…` : text;
