@@ -83,10 +83,13 @@ export function buildBrief(
   const description =
     inputs.description.trim() ||
     (pr
-      ? [pr.title, pr.body]
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .join('\n\n')
+      ? clip(
+          [pr.title, pr.body]
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join('\n\n'),
+          pr.url,
+        )
       : '');
   const notes = commandNotes(pr?.comment);
   const testPlan = [inputs.testPlan.trim(), notes ? `Also: ${notes}` : '']
@@ -104,6 +107,20 @@ export function buildBrief(
     testPlan,
     context,
   };
+}
+
+/** The API refuses a description longer than this. */
+export const MAX_DESCRIPTION_CHARS = 8000;
+
+/**
+ * A PR body can be far longer than a brief may be (release notes, checklists).
+ * Keep its start, which is where people describe the change, and say where the
+ * rest is; a description the user wrote is left for the API to refuse.
+ */
+export function clip(text: string, url: string): string {
+  if (text.length <= MAX_DESCRIPTION_CHARS) return text;
+  const note = `\n\n[The pull request description goes on: ${url || 'see the pull request'}]`;
+  return text.slice(0, MAX_DESCRIPTION_CHARS - note.length).trimEnd() + note;
 }
 
 function asObject(value: unknown): Record<string, unknown> | undefined {

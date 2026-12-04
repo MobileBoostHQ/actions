@@ -40,7 +40,7 @@ inputs:
       flags. The pull request link is added automatically.
     required: false
   minutes:
-    description: 'How long the tester may test, 5 to 50. Defaults to your organisation setting.'
+    description: 'How long the tester may test, in minutes: 5 to 25. Defaults to 20.'
     required: false
   use-physical-device:
     description: |

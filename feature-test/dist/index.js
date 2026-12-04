@@ -34286,10 +34286,11 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMAND = void 0;
+exports.MAX_DESCRIPTION_CHARS = exports.COMMAND = void 0;
 exports.readPullRequest = readPullRequest;
 exports.commandNotes = commandNotes;
 exports.buildBrief = buildBrief;
+exports.clip = clip;
 const fs = __importStar(__nccwpck_require__(9896));
 function readPullRequest(env = process.env) {
     const path = env.GITHUB_EVENT_PATH;
@@ -34345,10 +34346,10 @@ function commandNotes(comment) {
 function buildBrief(inputs, pr) {
     const description = inputs.description.trim() ||
         (pr
-            ? [pr.title, pr.body]
+            ? clip([pr.title, pr.body]
                 .map((s) => s.trim())
                 .filter(Boolean)
-                .join('\n\n')
+                .join('\n\n'), pr.url)
             : '');
     const notes = commandNotes(pr?.comment);
     const testPlan = [inputs.testPlan.trim(), notes ? `Also: ${notes}` : '']
@@ -34366,6 +34367,19 @@ function buildBrief(inputs, pr) {
         testPlan,
         context,
     };
+}
+/** The API refuses a description longer than this. */
+exports.MAX_DESCRIPTION_CHARS = 8000;
+/**
+ * A PR body can be far longer than a brief may be (release notes, checklists).
+ * Keep its start, which is where people describe the change, and say where the
+ * rest is; a description the user wrote is left for the API to refuse.
+ */
+function clip(text, url) {
+    if (text.length <= exports.MAX_DESCRIPTION_CHARS)
+        return text;
+    const note = `\n\n[The pull request description goes on: ${url || 'see the pull request'}]`;
+    return text.slice(0, exports.MAX_DESCRIPTION_CHARS - note.length).trimEnd() + note;
 }
 function asObject(value) {
     return value && typeof value === 'object' && !Array.isArray(value)
@@ -34388,54 +34402,101 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.PullRequestComment = void 0;
 const http_client_1 = __nccwpck_require__(4844);
 const logger_1 = __nccwpck_require__(2415);
+const report_1 = __nccwpck_require__(9635);
+const HEADERS_ACCEPT = 'application/vnd.github+json';
+// Enough for a busy pull request; past this the action posts a new comment.
+const MAX_PAGES = 5;
 /**
- * One comment on the pull request, created when the test starts and edited
- * when it ends. Best effort: a comment that cannot be posted (no token, no
- * `pull-requests: write`, a fork) is a warning, never a failed step; the job
- * summary still has the result.
+ * The action's one comment on the pull request: found again by its marker on a
+ * re-run, created when the test starts and edited when it ends. Best effort: a
+ * comment that cannot be posted (no `pull-requests: write`, a fork) is a
+ * warning, never a failed step; the job summary still has the result.
  */
 class PullRequestComment {
     token;
     repo;
     number;
-    apiUrl;
     id;
+    looked = false;
     http = new http_client_1.HttpClient('mobileboost-actions');
+    base;
     constructor(token, repo, number, apiUrl = 'https://api.github.com') {
         this.token = token;
         this.repo = repo;
         this.number = number;
-        this.apiUrl = apiUrl;
+        this.base = apiUrl.replace(/\/+$/, '');
     }
     async write(body) {
-        const base = this.apiUrl.replace(/\/+$/, '');
-        const url = this.id === undefined
-            ? `${base}/repos/${this.repo}/issues/${this.number}/comments`
-            : `${base}/repos/${this.repo}/issues/comments/${this.id}`;
         try {
-            const res = await this.http.request(this.id === undefined ? 'POST' : 'PATCH', url, JSON.stringify({ body }), {
-                Authorization: `Bearer ${this.token}`,
-                Accept: 'application/vnd.github+json',
-                'Content-Type': 'application/json',
-                'X-GitHub-Api-Version': '2022-11-28',
-            });
-            const status = res.message.statusCode ?? 0;
-            const text = await res.readBody();
-            if (status < 200 || status >= 300) {
-                logger_1.logger.warning(`Could not comment on pull request #${this.number} (${status}). ` +
+            if (!this.looked) {
+                this.looked = true;
+                this.id = await this.findOwn();
+            }
+            if (this.id !== undefined) {
+                const status = await this.send('PATCH', `${this.base}/repos/${this.repo}/issues/comments/${this.id}`, body);
+                if (status.ok)
+                    return;
+                // Gone or not ours to edit: post a fresh one.
+                this.id = undefined;
+            }
+            const posted = await this.send('POST', `${this.base}/repos/${this.repo}/issues/${this.number}/comments`, body);
+            if (!posted.ok) {
+                logger_1.logger.warning(`Could not comment on pull request #${this.number} (${posted.code}). ` +
                     'Give the job `permissions: pull-requests: write`, or leave out `github-token`.');
                 return;
             }
-            if (this.id === undefined) {
-                const parsed = JSON.parse(text);
-                if (typeof parsed.id === 'number')
-                    this.id = parsed.id;
-            }
+            const parsed = JSON.parse(posted.text);
+            if (typeof parsed.id === 'number')
+                this.id = parsed.id;
         }
         catch (err) {
             const reason = err instanceof Error ? err.message : String(err);
             logger_1.logger.warning(`Could not comment on pull request #${this.number}: ${reason}`);
         }
+    }
+    /**
+     * The newest comment a bot (this action, as github-actions) left with the
+     * marker. A person's comment quoting the marker is never taken over.
+     */
+    async findOwn() {
+        let found;
+        for (let page = 1; page <= MAX_PAGES; page++) {
+            const res = await this.http.get(`${this.base}/repos/${this.repo}/issues/${this.number}/comments?per_page=100&page=${page}`, this.headers());
+            const code = res.message.statusCode ?? 0;
+            const text = await res.readBody();
+            if (code < 200 || code >= 300)
+                return found;
+            const comments = JSON.parse(text);
+            if (!Array.isArray(comments))
+                return found;
+            for (const c of comments) {
+                if (typeof c.id === 'number' &&
+                    typeof c.body === 'string' &&
+                    c.body.startsWith(report_1.COMMENT_MARKER) &&
+                    c.user?.type === 'Bot') {
+                    found = c.id;
+                }
+            }
+            if (comments.length < 100)
+                return found;
+        }
+        return found;
+    }
+    async send(method, url, body) {
+        const res = await this.http.request(method, url, JSON.stringify({ body }), {
+            ...this.headers(),
+            'Content-Type': 'application/json',
+        });
+        const code = res.message.statusCode ?? 0;
+        const text = await res.readBody();
+        return { ok: code >= 200 && code < 300, code, text };
+    }
+    headers() {
+        return {
+            Authorization: `Bearer ${this.token}`,
+            Accept: HEADERS_ACCEPT,
+            'X-GitHub-Api-Version': '2022-11-28',
+        };
     }
 }
 exports.PullRequestComment = PullRequestComment;
@@ -34491,7 +34552,13 @@ const brief_1 = __nccwpck_require__(9769);
 const comment_1 = __nccwpck_require__(4268);
 const poll_1 = __nccwpck_require__(2148);
 const report_1 = __nccwpck_require__(9635);
+// The API's bounds on how long the tester may test (feature_tests.py).
+const MIN_MINUTES = 5;
+const MAX_MINUTES = 25;
 async function run() {
+    let comment;
+    let reportUrl = '';
+    let feature = '';
     try {
         const apiKey = core.getInput('api-key', { required: true });
         core.setSecret(apiKey);
@@ -34523,6 +34590,13 @@ async function run() {
         }
         const platform = (platformInput || undefined);
         const minutesInput = core.getInput('minutes').trim();
+        const minutes = minutesInput
+            ? (0, validate_1.parseInteger)('minutes', minutesInput)
+            : undefined;
+        if (minutes !== undefined &&
+            (minutes < MIN_MINUTES || minutes > MAX_MINUTES)) {
+            throw new errors_1.InvalidInputError(`\`minutes\` must be between ${MIN_MINUTES} and ${MAX_MINUTES}, got ${minutes}.`);
+        }
         const usePhysicalInput = core.getInput('use-physical-device').trim();
         const networkInput = core.getInput('network-conditions').trim();
         const failOn = (0, validate_1.parseCsv)(core.getInput('fail-on') || 'failed,error,incomplete');
@@ -34534,9 +34608,10 @@ async function run() {
         const timeoutMinutes = (0, validate_1.parseInteger)('timeout-minutes', core.getInput('timeout-minutes') || '90');
         const token = core.getInput('github-token').trim();
         const repo = process.env.GITHUB_REPOSITORY ?? '';
-        const comment = token && pr && pr.number && repo
-            ? new comment_1.PullRequestComment(token, repo, pr.number, process.env.GITHUB_API_URL)
-            : undefined;
+        comment =
+            token && pr && pr.number && repo
+                ? new comment_1.PullRequestComment(token, repo, pr.number, process.env.GITHUB_API_URL)
+                : undefined;
         const client = (0, client_1.createClient)(apiKey, apiUrl);
         const started = await client.startFeatureTest({
             description: brief.description,
@@ -34546,7 +34621,7 @@ async function run() {
             buildId: buildId || undefined,
             bundleId: bundleId || undefined,
             platform,
-            minutes: minutesInput ? (0, validate_1.parseInteger)('minutes', minutesInput) : undefined,
+            minutes,
             usePhysicalDevice: usePhysicalInput
                 ? (0, validate_1.parseBoolean)('use-physical-device', usePhysicalInput)
                 : undefined,
@@ -34555,6 +34630,8 @@ async function run() {
                 : undefined,
             tunnelName: core.getInput('tunnel-name').trim() || undefined,
         });
+        reportUrl = started.reportUrl;
+        feature = brief.title || started.feature;
         core.setOutput('feature-test-id', started.featureTestId);
         core.setOutput('report-url', started.reportUrl);
         logger_1.logger.info(`Feature test ${started.featureTestId} started: ${started.reportUrl}`);
@@ -34584,12 +34661,13 @@ async function run() {
         }
     }
     catch (err) {
-        if (err instanceof errors_1.MobileBoostError) {
-            core.setFailed(err.message);
-        }
-        else {
-            core.setFailed(err instanceof Error ? err.message : String(err));
-        }
+        const message = err instanceof errors_1.MobileBoostError || err instanceof Error
+            ? err.message
+            : String(err);
+        core.setFailed(message);
+        // A comment left saying "Testing on a device now" would read as still running.
+        if (reportUrl)
+            await comment?.write((0, report_1.failedMarkdown)(feature, reportUrl, message));
         if (err instanceof Error && err.stack)
             core.debug(err.stack);
     }
@@ -34605,20 +34683,26 @@ void run();
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
+exports.MIN_READ_INTERVAL_MS = void 0;
 exports.waitFor = waitFor;
 const client_1 = __nccwpck_require__(7072);
 const logger_1 = __nccwpck_require__(2415);
 const report_1 = __nccwpck_require__(9635);
 /**
- * Long-polls until the test finishes or the budget runs out. Each read is held
- * by the server for up to FEATURE_TEST_WAIT_SECONDS, so this makes a request
- * every 40 seconds or so, not a tight loop.
+ * The least time between two reads. The server holds a read for up to
+ * FEATURE_TEST_WAIT_SECONDS, but answers at once while the tester has a fresh
+ * open question (it gives an answerer time to see it): without a floor, that
+ * minute and a half would be a tight loop of requests.
  */
-async function waitFor(read, id, budgetMs, now = Date.now) {
+exports.MIN_READ_INTERVAL_MS = 10_000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Long-polls until the test finishes or the budget runs out. */
+async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
     const deadline = now() + budgetMs;
     let last = '';
     for (;;) {
-        const left = Math.floor((deadline - now()) / 1000);
+        const readAt = now();
+        const left = Math.floor((deadline - readAt) / 1000);
         const state = await read(id, Math.max(0, Math.min(client_1.FEATURE_TEST_WAIT_SECONDS, left)));
         if (state.status !== last) {
             logger_1.logger.info(`Status: ${state.status}`);
@@ -34628,6 +34712,9 @@ async function waitFor(read, id, budgetMs, now = Date.now) {
             return { state, timedOut: false };
         if (now() >= deadline)
             return { state, timedOut: true };
+        const early = exports.MIN_READ_INTERVAL_MS - (now() - readAt);
+        if (early > 0)
+            await pause(Math.min(early, deadline - now()));
     }
 }
 
@@ -34644,6 +34731,7 @@ exports.COMMENT_MARKER = exports.OUTCOMES = exports.FINISHED_STATUSES = void 0;
 exports.isFinished = isFinished;
 exports.outcomeOf = outcomeOf;
 exports.startedMarkdown = startedMarkdown;
+exports.failedMarkdown = failedMarkdown;
 exports.resultMarkdown = resultMarkdown;
 const format_1 = __nccwpck_require__(432);
 /** Statuses after which a feature test changes no more. */
@@ -34695,9 +34783,20 @@ exports.COMMENT_MARKER = '<!-- mobileboost-feature-test -->';
 function startedMarkdown(state) {
     return [
         exports.COMMENT_MARKER,
-        `### MobileBoost feature test: ${escape(state.feature) || 'started'}`,
+        `### MobileBoost feature test: ${line(state.feature) || 'started'}`,
         '',
         `🧪 Testing on a device now. [Follow the report](${state.reportUrl})`,
+    ].join('\n');
+}
+/** The comment when the action itself failed after the test started. */
+function failedMarkdown(feature, reportUrl, message) {
+    return [
+        exports.COMMENT_MARKER,
+        `### MobileBoost feature test: ${line(feature) || 'started'}`,
+        '',
+        `⚠️ The action stopped before the result: ${line(message)}`,
+        '',
+        `The test may still be running. [Open the report](${reportUrl})`,
     ].join('\n');
 }
 /**
@@ -34708,10 +34807,10 @@ function startedMarkdown(state) {
 function resultMarkdown(state, outcome) {
     const lines = [
         exports.COMMENT_MARKER,
-        `### MobileBoost feature test: ${escape(state.feature) || state.featureTestId}`,
+        `### MobileBoost feature test: ${line(state.feature) || state.featureTestId}`,
         '',
         `${ICON[outcome] ?? ''} **${label(outcome)}**` +
-            (state.device ? ` on ${escape(state.device)}` : '') +
+            (state.device ? ` on ${line(state.device)}` : '') +
             (state.elapsedSeconds
                 ? ` ${outcome === 'timeout' ? 'after' : 'in'} ${(0, format_1.formatDuration)(state.elapsedSeconds * 1000)}`
                 : ''),
@@ -34726,8 +34825,8 @@ function resultMarkdown(state, outcome) {
     if (state.bugs.length) {
         lines.push('', `**Bugs (${state.bugs.length})**`);
         for (const bug of state.bugs.slice(0, 10)) {
-            const severity = bug.severity ? ` _(${escape(bug.severity)})_` : '';
-            lines.push(`- ${escape(bug.title)}${severity}`);
+            const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
+            lines.push(`- ${line(bug.title)}${severity}`);
         }
         if (state.bugs.length > 10)
             lines.push(`- and ${state.bugs.length - 10} more`);
@@ -34735,7 +34834,7 @@ function resultMarkdown(state, outcome) {
     if (state.checks.length) {
         lines.push('', `**Checks (${state.checks.length})**`, '', '| Result | Expectation |', '| --- | --- |');
         for (const check of state.checks.slice(0, 15)) {
-            lines.push(`| ${escape(check.result || '-')} | ${cell(check.expectation)} |`);
+            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} |`);
         }
         if (state.checks.length > 15)
             lines.push(`| ... | and ${state.checks.length - 15} more |`);
@@ -34744,7 +34843,7 @@ function resultMarkdown(state, outcome) {
     if (open.length) {
         lines.push('', '**Questions nobody answered**');
         for (const q of open.slice(0, 5))
-            lines.push(`- ${escape(q.question)}`);
+            lines.push(`- ${line(q.question)}`);
     }
     lines.push('', `[Open the full report](${state.reportUrl}) for screenshots and the recording.`);
     return lines.join('\n');
@@ -34757,18 +34856,33 @@ function label(outcome) {
 function quote(text) {
     return text
         .split(/\r?\n/)
-        .map((line) => `> ${escape(line)}`)
+        .map((part) => `> ${escape(part)}`)
         .join('\n');
 }
+/** One table cell: no pipes or line breaks to end it early. */
 function cell(text) {
-    return escape(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    return line(text).replace(/\|/g, '\\|');
+}
+/** One line of a list item or heading: a line break would end it early. */
+function line(text) {
+    return escape(text)
+        .replace(/\s*\r?\n\s*/g, ' ')
+        .trim();
 }
 /**
- * The tester writes these strings from what it saw in the app. Keep them
- * from opening HTML, mentioning people or closing the comment's marker.
+ * The tester writes these strings from what it saw in the app, and the app and
+ * the PR body can steer it, so they must not turn into markup the bot vouches
+ * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
+ * or image syntax to disguise a URL, and no `#123` or `owner/repo#123`
+ * references that ping other issues. Bare URLs still show as written.
  */
 function escape(text) {
-    return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/@/g, '@​');
+    return text
+        .replace(/\\/g, '\\\\')
+        .replace(/[[\]()!#]/g, (c) => `\\${c}`)
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/@/g, '@​');
 }
 
 
@@ -35221,11 +35335,34 @@ function normalizeFeatureTest(json) {
             severity: asString(b['severity']),
             scope: asString(b['scope']),
         })),
-        questions: list(json['asked']).map((q) => ({
-            question: asString(q['question']),
-            answer: asString(q['answer']),
-        })),
+        questions: questionsOf(json),
     };
+}
+/**
+ * The questions the tester asked while testing (`asked`, with any answer),
+ * then the open questions its report ended on (`questions`, plain strings):
+ * a blocked or inconclusive verdict is usually explained by the latter, which
+ * the tester may write without ever asking them live.
+ */
+function questionsOf(json) {
+    const out = [];
+    const asked = Array.isArray(json['asked']) ? json['asked'] : [];
+    for (const q of asked) {
+        if (q && typeof q === 'object' && !Array.isArray(q)) {
+            const item = q;
+            const question = asString(item['question']);
+            if (question)
+                out.push({ question, answer: asString(item['answer']) });
+        }
+    }
+    const open = Array.isArray(json['questions']) ? json['questions'] : [];
+    for (const q of open) {
+        const question = typeof q === 'string' ? q.trim() : '';
+        if (question && !out.some((o) => o.question.trim() === question)) {
+            out.push({ question, answer: '' });
+        }
+    }
+    return out;
 }
 function truncate(text, max = 500) {
     return text.length > max ? `${text.slice(0, max)}…` : text;

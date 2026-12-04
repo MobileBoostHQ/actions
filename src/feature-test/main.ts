@@ -11,9 +11,22 @@ import {
 import { buildBrief, readPullRequest } from './brief';
 import { PullRequestComment } from './comment';
 import { waitFor } from './poll';
-import { OUTCOMES, outcomeOf, resultMarkdown, startedMarkdown } from './report';
+import {
+  failedMarkdown,
+  OUTCOMES,
+  outcomeOf,
+  resultMarkdown,
+  startedMarkdown,
+} from './report';
+
+// The API's bounds on how long the tester may test (feature_tests.py).
+const MIN_MINUTES = 5;
+const MAX_MINUTES = 25;
 
 async function run(): Promise<void> {
+  let comment: PullRequestComment | undefined;
+  let reportUrl = '';
+  let feature = '';
   try {
     const apiKey = core.getInput('api-key', { required: true });
     core.setSecret(apiKey);
@@ -58,6 +71,17 @@ async function run(): Promise<void> {
       | undefined;
 
     const minutesInput = core.getInput('minutes').trim();
+    const minutes = minutesInput
+      ? parseInteger('minutes', minutesInput)
+      : undefined;
+    if (
+      minutes !== undefined &&
+      (minutes < MIN_MINUTES || minutes > MAX_MINUTES)
+    ) {
+      throw new InvalidInputError(
+        `\`minutes\` must be between ${MIN_MINUTES} and ${MAX_MINUTES}, got ${minutes}.`,
+      );
+    }
     const usePhysicalInput = core.getInput('use-physical-device').trim();
     const networkInput = core.getInput('network-conditions').trim();
     const failOn = parseCsv(
@@ -80,7 +104,7 @@ async function run(): Promise<void> {
 
     const token = core.getInput('github-token').trim();
     const repo = process.env.GITHUB_REPOSITORY ?? '';
-    const comment =
+    comment =
       token && pr && pr.number && repo
         ? new PullRequestComment(
             token,
@@ -99,7 +123,7 @@ async function run(): Promise<void> {
       buildId: buildId || undefined,
       bundleId: bundleId || undefined,
       platform,
-      minutes: minutesInput ? parseInteger('minutes', minutesInput) : undefined,
+      minutes,
       usePhysicalDevice: usePhysicalInput
         ? parseBoolean('use-physical-device', usePhysicalInput)
         : undefined,
@@ -108,6 +132,8 @@ async function run(): Promise<void> {
         : undefined,
       tunnelName: core.getInput('tunnel-name').trim() || undefined,
     });
+    reportUrl = started.reportUrl;
+    feature = brief.title || started.feature;
     core.setOutput('feature-test-id', started.featureTestId);
     core.setOutput('report-url', started.reportUrl);
     logger.info(
@@ -155,11 +181,14 @@ async function run(): Promise<void> {
       );
     }
   } catch (err) {
-    if (err instanceof MobileBoostError) {
-      core.setFailed(err.message);
-    } else {
-      core.setFailed(err instanceof Error ? err.message : String(err));
-    }
+    const message =
+      err instanceof MobileBoostError || err instanceof Error
+        ? err.message
+        : String(err);
+    core.setFailed(message);
+    // A comment left saying "Testing on a device now" would read as still running.
+    if (reportUrl)
+      await comment?.write(failedMarkdown(feature, reportUrl, message));
     if (err instanceof Error && err.stack) core.debug(err.stack);
   }
 }

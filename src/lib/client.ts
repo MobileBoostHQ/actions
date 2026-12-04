@@ -595,11 +595,36 @@ function normalizeFeatureTest(json: Record<string, unknown>): FeatureTestState {
       severity: asString(b['severity']),
       scope: asString(b['scope']),
     })),
-    questions: list(json['asked']).map((q) => ({
-      question: asString(q['question']),
-      answer: asString(q['answer']),
-    })),
+    questions: questionsOf(json),
   };
+}
+
+/**
+ * The questions the tester asked while testing (`asked`, with any answer),
+ * then the open questions its report ended on (`questions`, plain strings):
+ * a blocked or inconclusive verdict is usually explained by the latter, which
+ * the tester may write without ever asking them live.
+ */
+function questionsOf(
+  json: Record<string, unknown>,
+): { question: string; answer: string }[] {
+  const out: { question: string; answer: string }[] = [];
+  const asked = Array.isArray(json['asked']) ? json['asked'] : [];
+  for (const q of asked) {
+    if (q && typeof q === 'object' && !Array.isArray(q)) {
+      const item = q as Record<string, unknown>;
+      const question = asString(item['question']);
+      if (question) out.push({ question, answer: asString(item['answer']) });
+    }
+  }
+  const open = Array.isArray(json['questions']) ? json['questions'] : [];
+  for (const q of open) {
+    const question = typeof q === 'string' ? q.trim() : '';
+    if (question && !out.some((o) => o.question.trim() === question)) {
+      out.push({ question, answer: '' });
+    }
+  }
+  return out;
 }
 
 function truncate(text: string, max = 500): string {

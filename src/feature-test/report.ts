@@ -55,9 +55,25 @@ export const COMMENT_MARKER = '<!-- mobileboost-feature-test -->';
 export function startedMarkdown(state: FeatureTestState): string {
   return [
     COMMENT_MARKER,
-    `### MobileBoost feature test: ${escape(state.feature) || 'started'}`,
+    `### MobileBoost feature test: ${line(state.feature) || 'started'}`,
     '',
     `🧪 Testing on a device now. [Follow the report](${state.reportUrl})`,
+  ].join('\n');
+}
+
+/** The comment when the action itself failed after the test started. */
+export function failedMarkdown(
+  feature: string,
+  reportUrl: string,
+  message: string,
+): string {
+  return [
+    COMMENT_MARKER,
+    `### MobileBoost feature test: ${line(feature) || 'started'}`,
+    '',
+    `⚠️ The action stopped before the result: ${line(message)}`,
+    '',
+    `The test may still be running. [Open the report](${reportUrl})`,
   ].join('\n');
 }
 
@@ -72,10 +88,10 @@ export function resultMarkdown(
 ): string {
   const lines: string[] = [
     COMMENT_MARKER,
-    `### MobileBoost feature test: ${escape(state.feature) || state.featureTestId}`,
+    `### MobileBoost feature test: ${line(state.feature) || state.featureTestId}`,
     '',
     `${ICON[outcome] ?? ''} **${label(outcome)}**` +
-      (state.device ? ` on ${escape(state.device)}` : '') +
+      (state.device ? ` on ${line(state.device)}` : '') +
       (state.elapsedSeconds
         ? ` ${outcome === 'timeout' ? 'after' : 'in'} ${formatDuration(state.elapsedSeconds * 1000)}`
         : ''),
@@ -92,8 +108,8 @@ export function resultMarkdown(
   if (state.bugs.length) {
     lines.push('', `**Bugs (${state.bugs.length})**`);
     for (const bug of state.bugs.slice(0, 10)) {
-      const severity = bug.severity ? ` _(${escape(bug.severity)})_` : '';
-      lines.push(`- ${escape(bug.title)}${severity}`);
+      const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
+      lines.push(`- ${line(bug.title)}${severity}`);
     }
     if (state.bugs.length > 10)
       lines.push(`- and ${state.bugs.length - 10} more`);
@@ -108,7 +124,7 @@ export function resultMarkdown(
     );
     for (const check of state.checks.slice(0, 15)) {
       lines.push(
-        `| ${escape(check.result || '-')} | ${cell(check.expectation)} |`,
+        `| ${cell(check.result || '-')} | ${cell(check.expectation)} |`,
       );
     }
     if (state.checks.length > 15)
@@ -117,7 +133,7 @@ export function resultMarkdown(
   const open = state.questions.filter((q) => !q.answer);
   if (open.length) {
     lines.push('', '**Questions nobody answered**');
-    for (const q of open.slice(0, 5)) lines.push(`- ${escape(q.question)}`);
+    for (const q of open.slice(0, 5)) lines.push(`- ${line(q.question)}`);
   }
   lines.push(
     '',
@@ -134,18 +150,34 @@ function label(outcome: string): string {
 function quote(text: string): string {
   return text
     .split(/\r?\n/)
-    .map((line) => `> ${escape(line)}`)
+    .map((part) => `> ${escape(part)}`)
     .join('\n');
 }
 
+/** One table cell: no pipes or line breaks to end it early. */
 function cell(text: string): string {
-  return escape(text).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  return line(text).replace(/\|/g, '\\|');
+}
+
+/** One line of a list item or heading: a line break would end it early. */
+function line(text: string): string {
+  return escape(text)
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .trim();
 }
 
 /**
- * The tester writes these strings from what it saw in the app. Keep them
- * from opening HTML, mentioning people or closing the comment's marker.
+ * The tester writes these strings from what it saw in the app, and the app and
+ * the PR body can steer it, so they must not turn into markup the bot vouches
+ * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
+ * or image syntax to disguise a URL, and no `#123` or `owner/repo#123`
+ * references that ping other issues. Bare URLs still show as written.
  */
 function escape(text: string): string {
-  return text.replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/@/g, '@​');
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/[[\]()!#]/g, (c) => `\\${c}`)
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/@/g, '@​');
 }

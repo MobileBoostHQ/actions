@@ -7,18 +7,24 @@ import { ApiError } from '../../src/lib/errors';
 import { FeatureTestState } from '../../src/lib/types';
 import {
   buildBrief,
+  clip,
   commandNotes,
+  MAX_DESCRIPTION_CHARS,
   readPullRequest,
 } from '../../src/feature-test/brief';
-import { waitFor } from '../../src/feature-test/poll';
+import { PullRequestComment } from '../../src/feature-test/comment';
+import { MIN_READ_INTERVAL_MS, waitFor } from '../../src/feature-test/poll';
 import {
   COMMENT_MARKER,
+  failedMarkdown,
   isFinished,
   outcomeOf,
   resultMarkdown,
 } from '../../src/feature-test/report';
 
 const BASE = 'https://api.test.local';
+const GH = 'https://gh.test.local';
+const noPause = (): Promise<void> => Promise.resolve();
 const KEY = 'mb_live_testkey';
 
 beforeAll(() => nock.disableNetConnect());
@@ -253,6 +259,8 @@ describe('waiting and outcomes', () => {
       },
       'ft1',
       60 * 60_000,
+      Date.now,
+      noPause,
     );
     expect(result.timedOut).toBe(false);
     expect(result.state.status).toBe('completed');
@@ -269,6 +277,7 @@ describe('waiting and outcomes', () => {
       'ft1',
       100_000,
       () => clock,
+      noPause,
     );
     expect(result.timedOut).toBe(true);
   });
@@ -332,5 +341,181 @@ describe('the report', () => {
     );
     expect(md).not.toContain('@octocat');
     expect(md).toContain('&lt;img src=x&gt;');
+  });
+});
+
+describe('review fixes', () => {
+  it('waits between reads the server answers at once', async () => {
+    let clock = 0;
+    const pauses: number[] = [];
+    const seen = ['waiting_for_answer', 'waiting_for_answer', 'completed'];
+    await waitFor(
+      () => {
+        clock += 200; // answered at once: a fresh question is open
+        return Promise.resolve(state({ status: seen.shift() ?? 'completed' }));
+      },
+      'ft1',
+      60 * 60_000,
+      () => clock,
+      (ms) => {
+        pauses.push(ms);
+        clock += ms;
+        return Promise.resolve();
+      },
+    );
+    expect(pauses).toEqual([
+      MIN_READ_INTERVAL_MS - 200,
+      MIN_READ_INTERVAL_MS - 200,
+    ]);
+  });
+
+  it('does not pause after a read the server held', async () => {
+    let clock = 0;
+    const pauses: number[] = [];
+    const seen = ['testing', 'completed'];
+    await waitFor(
+      () => {
+        clock += 40_000;
+        return Promise.resolve(state({ status: seen.shift() ?? 'completed' }));
+      },
+      'ft1',
+      60 * 60_000,
+      () => clock,
+      (ms) => {
+        pauses.push(ms);
+        return Promise.resolve();
+      },
+    );
+    expect(pauses).toEqual([]);
+  });
+
+  it('shows the open questions a blocked report ends on', async () => {
+    nock(BASE)
+      .get('/feature-tests/ft1')
+      .query(true)
+      .reply(200, {
+        status: 'completed',
+        verdict: 'blocked',
+        asked: [
+          { questionId: 'q1', question: 'Which account?', answer: 'demo' },
+        ],
+        questions: ['Which account?', 'Is the beta flag on?', 3],
+      });
+    const got = await createClient(KEY, BASE).getFeatureTest('ft1');
+    expect(got.questions).toEqual([
+      { question: 'Which account?', answer: 'demo' },
+      { question: 'Is the beta flag on?', answer: '' },
+    ]);
+    expect(resultMarkdown(got, 'blocked')).toContain('- Is the beta flag on?');
+  });
+
+  it('clips a long PR body to what the API takes and says where the rest is', () => {
+    const body = 'x'.repeat(20_000);
+    const clipped = clip(`Title\n\n${body}`, 'https://github.com/o/r/pull/7');
+    expect(clipped.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
+    expect(clipped.startsWith('Title\n\nxxx')).toBe(true);
+    expect(clipped).toContain('https://github.com/o/r/pull/7');
+    expect(clip('short', 'u')).toBe('short');
+    const brief = buildBrief(
+      { description: '', title: '', testPlan: '', context: '' },
+      { number: 7, title: 'T', body, url: 'https://github.com/o/r/pull/7' },
+    );
+    expect(brief.description.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARS);
+  });
+
+  it('keeps tester text from becoming links, images, references or extra lines', () => {
+    const md = resultMarkdown(
+      state({
+        status: 'completed',
+        verdict: 'failed',
+        summary:
+          'See [the fix](https://evil.example) and ![x](https://evil.example/p.png)',
+        bugs: [
+          {
+            title: 'Crash\n# Heading\nfixed in octo/repo#12',
+            severity: 'major',
+            scope: '',
+          },
+        ],
+        checks: [{ expectation: 'x', result: 'pass | injected' }],
+      }),
+      'failed',
+    );
+    expect(md).not.toContain('[the fix](');
+    expect(md).toContain('\\[the fix\\]\\(https://evil.example\\)');
+    expect(md).not.toContain('![x]');
+    expect(md).toContain(
+      '- Crash \\# Heading fixed in octo/repo\\#12 _(major)_',
+    );
+    expect(md).toContain('| pass \\| injected | x |');
+  });
+
+  it('says on the PR when the action stopped before the result', () => {
+    const md = failedMarkdown(
+      'Kit search',
+      'https://r/ft1',
+      'Request failed (502)',
+    );
+    expect(md.startsWith(COMMENT_MARKER)).toBe(true);
+    expect(md).toContain('stopped before the result: Request failed \\(502\\)');
+    expect(md).toContain('[Open the report](https://r/ft1)');
+  });
+
+  it('edits its own earlier comment instead of posting another', async () => {
+    let patched: unknown;
+    nock(GH)
+      .get('/repos/o/r/issues/7/comments')
+      .query({ per_page: '100', page: '1' })
+      .reply(200, [
+        { id: 1, body: `${COMMENT_MARKER}\nold`, user: { type: 'Bot' } },
+        { id: 2, body: `> ${COMMENT_MARKER} quoted`, user: { type: 'User' } },
+        {
+          id: 3,
+          body: `${COMMENT_MARKER}\nby a person`,
+          user: { type: 'User' },
+        },
+      ])
+      .patch('/repos/o/r/issues/comments/1', (b: { body: string }) => {
+        patched = b.body;
+        return true;
+      })
+      .reply(200, { id: 1 });
+    await new PullRequestComment('t', 'o/r', 7, GH).write('new body');
+    expect(patched).toBe('new body');
+    expect(nock.isDone()).toBe(true);
+  });
+
+  it('posts a new comment when there is none, then edits that one', async () => {
+    const bodies: string[] = [];
+    nock(GH)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [])
+      .post('/repos/o/r/issues/7/comments', (b: { body: string }) => {
+        bodies.push(b.body);
+        return true;
+      })
+      .reply(201, { id: 42 })
+      .patch('/repos/o/r/issues/comments/42', (b: { body: string }) => {
+        bodies.push(b.body);
+        return true;
+      })
+      .reply(200, { id: 42 });
+    const comment = new PullRequestComment('t', 'o/r', 7, GH);
+    await comment.write('started');
+    await comment.write('result');
+    expect(bodies).toEqual(['started', 'result']);
+  });
+
+  it('never fails the step when GitHub refuses the comment', async () => {
+    nock(GH)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(403, { message: 'Resource not accessible by integration' })
+      .post('/repos/o/r/issues/7/comments')
+      .reply(403, { message: 'Resource not accessible by integration' });
+    await expect(
+      new PullRequestComment('t', 'o/r', 7, GH).write('x'),
+    ).resolves.toBeUndefined();
   });
 });

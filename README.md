@@ -338,7 +338,7 @@ or an emulator, and reports what it checked, the bugs it found and a verdict:
 body are the brief, so describe the change there the way you would for a
 reviewer: what changed, where it is in the app, and what should happen.
 
-A test takes 10 to 50 minutes and counts against your organisation's feature
+A test takes 10 to 30 minutes and counts against your organisation's feature
 test allowance, so start it on purpose rather than on every push: a label, or
 a `/mobileboost test` comment. Text after the command is added to the test
 plan: `/mobileboost test the empty list too`.
@@ -360,16 +360,39 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.label.name == 'mobileboost-test') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
-       startsWith(github.event.comment.body, '/mobileboost test') &&
-       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+       startsWith(github.event.comment.body, '/mobileboost test'))
     runs-on: ubuntu-latest
+    concurrency:
+      group: feature-test-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
-      # A comment event checks out the default branch; check out the PR head.
+      # The build runs the PR's code with your secrets loaded: only for someone
+      # who can push here, only for a PR from this repo, at the commit asked for.
+      - name: Check who asked and what to build
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          ACTOR: ${{ github.event.comment.user.login || github.event.sender.login }}
+        run: |
+          permission=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission)
+          case "$permission" in
+            admin|maintain|write) ;;
+            *) echo "::error::$ACTOR cannot push to $REPO."; exit 1 ;;
+          esac
+          read -r head_repo head_sha < <(gh api "repos/$REPO/pulls/$NUMBER" --jq '.head.repo.full_name + " " + .head.sha')
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "::error::Pull requests from forks are not tested."; exit 1
+          fi
+          echo "sha=$head_sha" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'issue_comment' && format('refs/pull/{0}/head', github.event.issue.number) || '' }}
+          ref: ${{ steps.pr.outputs.sha }}
+          persist-credentials: false
 
       # Your build steps that produce an .apk (or an iOS simulator .zip).
+      # Don't save dependency caches here: see below.
 
       - uses: MobileBoostHQ/actions/upload-build@v1
         id: upload
@@ -386,8 +409,18 @@ jobs:
 ```
 
 Comment events run the workflow file on the default branch, so the comment
-trigger works once this workflow is merged there. The `author_association`
-check keeps people outside your organisation from spending your allowance.
+trigger works once this workflow is merged there. Because a comment-started
+job has your secrets and builds the pull request's code, the first step keeps
+it safe:
+
+- **Only people who can push** start a test. GitHub's `author_association` is
+  not enough: `MEMBER` and `COLLABORATOR` include read-only access.
+- **No fork pull requests.** Their code would run with your secrets. Test a
+  fork's change by pushing it to a branch of your repo.
+- **The commit that was asked for.** The job checks out the head commit it
+  checked, not `refs/pull/N/head`, which a later push moves.
+- **No dependency caches.** A comment-started job saves caches in the default
+  branch's scope, where later builds of `main` would restore them.
 
 ### Inputs
 
@@ -398,7 +431,7 @@ check keeps people outside your organisation from spending your allowance.
 | `bundle-id` / `platform`        | no       |                           | Test the app installed on your organisation's device instead of a build.                                              |
 | `description`                   | no       | PR title and body         | What changed, where, and what should happen.                                                                          |
 | `title`, `test-plan`, `context` | no       |                           | Name, steps to cover, and anything else the tester should know (accounts, data). The PR link is added to the context. |
-| `minutes`                       | no       | org setting               | How long the tester may test, 5 to 50.                                                                                |
+| `minutes`                       | no       | `20`                      | How long the tester may test, 5 to 25.                                                                                |
 | `use-physical-device`           | no       | a phone when you have one | `false` for an emulator or simulator.                                                                                 |
 | `network-conditions`            | no       |                           | JSON, e.g. `{"offline": true}`. Emulators and simulators only.                                                        |
 | `tunnel-name`                   | no       |                           | A MobileBoost Local tunnel from `setup-local-tunnel`.                                                                 |
