@@ -77,7 +77,7 @@ export function resultMarkdown(
     `${ICON[outcome] ?? ''} **${label(outcome)}**` +
       (state.device ? ` on ${escape(state.device)}` : '') +
       (state.elapsedSeconds
-        ? ` in ${formatDuration(state.elapsedSeconds * 1000)}`
+        ? ` ${outcome === 'timeout' ? 'after' : 'in'} ${formatDuration(state.elapsedSeconds * 1000)}`
         : ''),
   ];
   if (outcome === 'timeout') {

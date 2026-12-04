@@ -145,6 +145,10 @@ async function run(): Promise<void> {
       core.setFailed(
         `The feature test ended ${outcome}. Report: ${state.reportUrl || started.reportUrl}`,
       );
+    } else if (outcome === 'timeout') {
+      logger.warning(
+        `Stopped waiting after ${timeoutMinutes} minutes; the test goes on in MobileBoost.`,
+      );
     } else if (outcome !== 'passed') {
       logger.warning(
         `The feature test ended ${outcome}; \`fail-on\` lets the job pass.`,

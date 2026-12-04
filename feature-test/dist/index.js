@@ -34576,6 +34576,9 @@ async function run() {
         if (failOn.map((o) => o.toLowerCase()).includes(outcome)) {
             core.setFailed(`The feature test ended ${outcome}. Report: ${state.reportUrl || started.reportUrl}`);
         }
+        else if (outcome === 'timeout') {
+            logger_1.logger.warning(`Stopped waiting after ${timeoutMinutes} minutes; the test goes on in MobileBoost.`);
+        }
         else if (outcome !== 'passed') {
             logger_1.logger.warning(`The feature test ended ${outcome}; \`fail-on\` lets the job pass.`);
         }
@@ -34710,7 +34713,7 @@ function resultMarkdown(state, outcome) {
         `${ICON[outcome] ?? ''} **${label(outcome)}**` +
             (state.device ? ` on ${escape(state.device)}` : '') +
             (state.elapsedSeconds
-                ? ` in ${(0, format_1.formatDuration)(state.elapsedSeconds * 1000)}`
+                ? ` ${outcome === 'timeout' ? 'after' : 'in'} ${(0, format_1.formatDuration)(state.elapsedSeconds * 1000)}`
                 : ''),
     ];
     if (outcome === 'timeout') {
