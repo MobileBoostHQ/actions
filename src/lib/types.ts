@@ -124,4 +124,10 @@ export interface FeatureTestState {
   bugs: { title: string; severity: string; scope: string }[];
   /** Questions the tester asked, with the answer when one came. */
   questions: { question: string; answer: string }[];
+  /**
+   * The minutes the test was stopped at, when it hit its time limit before
+   * the tester finished: checks then read `aborted` or `not_run`. 0 when it
+   * was not; -1 when it was and the API did not say at how many.
+   */
+  timeLimitMinutes: number;
 }

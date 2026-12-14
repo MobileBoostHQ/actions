@@ -21,6 +21,7 @@ import {
 import {
   COMMENT_MARKER,
   failedMarkdown,
+  failOnOf,
   isFinished,
   outcomeOf,
   resultMarkdown,
@@ -49,6 +50,7 @@ function state(partial: Partial<FeatureTestState>): FeatureTestState {
     checks: [],
     bugs: [],
     questions: [],
+    timeLimitMinutes: 0,
     ...partial,
   };
 }
@@ -446,7 +448,7 @@ describe('review fixes', () => {
       'failed',
     );
     expect(md).not.toContain('[the fix](');
-    expect(md).toContain('\\[the fix\\]\\(https://evil.example\\)');
+    expect(md).toContain('\\[the fix\\]\\(https:\u200b//evil.example\\)');
     expect(md).not.toContain('![x]');
     expect(md).toContain(
       '- Crash \\# Heading fixed in octo/repo\\#12 _(major)_',
@@ -566,5 +568,139 @@ describe('a test read right after it started', () => {
         noPause,
       ),
     ).rejects.toThrow('gone');
+  });
+});
+
+describe('second review fixes', () => {
+  it('lets fail-on be turned off', () => {
+    expect(failOnOf('failed,error,incomplete')).toEqual([
+      'failed',
+      'error',
+      'incomplete',
+    ]);
+    expect(failOnOf('')).toEqual([]);
+    expect(failOnOf('none')).toEqual([]);
+    expect(failOnOf('Failed, TIMEOUT')).toEqual(['failed', 'timeout']);
+    expect(() => failOnOf('broken')).toThrow('or none');
+  });
+
+  it('takes the command as a whole word only', () => {
+    expect(commandNotes('/mobileboost testing foo')).toBe('');
+    expect(commandNotes('/mobileboost test')).toBe('');
+    expect(commandNotes('/mobileboost test\tthe empty list')).toBe(
+      'the empty list',
+    );
+    expect(commandNotes('/MobileBoost Test offline too')).toBe('offline too');
+  });
+
+  it('gives up on a missing record when the budget is spent', async () => {
+    let clock = 0;
+    const pauses: number[] = [];
+    await expect(
+      waitFor(
+        () => Promise.reject(new ApiError(404, 'not yet')),
+        'ft1',
+        25_000,
+        () => clock,
+        (ms) => {
+          pauses.push(ms);
+          clock += ms;
+          return Promise.resolve();
+        },
+      ),
+    ).rejects.toThrow('not yet');
+    // Never past the budget: two full pauses, then what is left of it.
+    expect(pauses).toEqual([MIN_READ_INTERVAL_MS, MIN_READ_INTERVAL_MS, 5_000]);
+  });
+
+  it('reads the time limit a test was stopped at', async () => {
+    nock(BASE)
+      .get('/feature-tests/ft1')
+      .query({ waitSeconds: '0' })
+      .reply(200, {
+        featureTestId: 'ft1',
+        status: 'completed',
+        verdict: 'inconclusive',
+        timeLimit: { minutes: 45, aborted: 1, notRun: 2 },
+      })
+      .get('/feature-tests/ft2')
+      .query({ waitSeconds: '0' })
+      .reply(200, { featureTestId: 'ft2', status: 'completed' });
+    const client = createClient(KEY, BASE);
+    const cut = await client.getFeatureTest('ft1');
+    expect(cut.timeLimitMinutes).toBe(45);
+    expect((await client.getFeatureTest('ft2')).timeLimitMinutes).toBe(0);
+    const md = resultMarkdown(cut, 'inconclusive');
+    expect(md).toContain('Stopped at its 45-minute time limit');
+    expect(resultMarkdown(state({}), 'passed')).not.toContain('time limit');
+  });
+
+  it('keeps addresses and GH references from becoming links', () => {
+    const md = resultMarkdown(
+      state({
+        status: 'completed',
+        verdict: 'failed',
+        summary: 'See https://evil.example/x and www.evil.example, GH-12.',
+      }),
+      'failed',
+    );
+    expect(md).not.toContain('https://evil.example');
+    expect(md).not.toContain('www.evil.example');
+    expect(md).not.toContain('GH-12');
+    expect(md).toContain('https:\u200b//evil.example/x');
+    // The report link is the action's own and stays one.
+    expect(md).toContain('](https://platform.mobileboost.io/reports/ft1/e1)');
+  });
+
+  it("finds its comment again when the token is a person's", async () => {
+    let patched: unknown;
+    nock(GH)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        {
+          id: 3,
+          body: `${COMMENT_MARKER}\nsomeone else`,
+          user: { type: 'User', login: 'mallory' },
+        },
+        {
+          id: 5,
+          body: `${COMMENT_MARKER}\nmine`,
+          user: { type: 'User', login: 'ci-user' },
+        },
+      ])
+      .get('/user')
+      .reply(200, { login: 'ci-user' })
+      .patch('/repos/o/r/issues/comments/5', (b: { body: string }) => {
+        patched = b.body;
+        return true;
+      })
+      .reply(200, { id: 5 });
+    await new PullRequestComment('pat', 'o/r', 7, GH).write('new body');
+    expect(patched).toBe('new body');
+    expect(nock.isDone()).toBe(true);
+  });
+
+  it("never takes over a person's comment with a token that is not theirs", async () => {
+    let posted = false;
+    nock(GH)
+      .get('/repos/o/r/issues/7/comments')
+      .query(true)
+      .reply(200, [
+        {
+          id: 3,
+          body: `${COMMENT_MARKER}\nby a person`,
+          user: { type: 'User', login: 'mallory' },
+        },
+      ])
+      .get('/user')
+      .reply(403, { message: 'Resource not accessible by integration' })
+      .post('/repos/o/r/issues/7/comments', () => {
+        posted = true;
+        return true;
+      })
+      .reply(201, { id: 9 });
+    await new PullRequestComment('t', 'o/r', 7, GH).write('x');
+    expect(posted).toBe(true);
   });
 });

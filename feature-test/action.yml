@@ -1,4 +1,4 @@
-name: 'MobileBoost — Feature Test'
+name: 'MobileBoost Feature Test'
 description: 'Have a MobileBoost tester try the feature a pull request changes, on a device, and report back.'
 author: 'MobileBoost'
 branding:
@@ -40,7 +40,7 @@ inputs:
       flags. The pull request link is added automatically.
     required: false
   minutes:
-    description: 'How long the tester may test, in minutes: 5 to 25. Defaults to 20.'
+    description: 'How long the tester may test, in minutes: 5 to 45. Defaults to 45.'
     required: false
   use-physical-device:
     description: |
@@ -67,7 +67,8 @@ inputs:
   fail-on:
     description: |
       Comma-separated outcomes that fail the job: passed, failed, blocked,
-      inconclusive, error, incomplete, cancelled, timeout.
+      inconclusive, error, incomplete, cancelled, timeout. `none` (or an empty
+      value) never fails the job: the result is reported only.
     required: false
     default: 'failed,error,incomplete'
   async:

@@ -34332,8 +34332,11 @@ function commandNotes(comment) {
         return '';
     for (const line of comment.split(/\r?\n/)) {
         const trimmed = line.trim();
-        if (trimmed.toLowerCase().startsWith(exports.COMMAND)) {
-            return trimmed.slice(exports.COMMAND.length).trim();
+        // The command as a whole word: "/mobileboost testing" is not it.
+        const rest = trimmed.slice(exports.COMMAND.length);
+        if (trimmed.toLowerCase().startsWith(exports.COMMAND) &&
+            (rest === '' || /^\s/.test(rest))) {
+            return rest.trim();
         }
     }
     return '';
@@ -34405,7 +34408,7 @@ const logger_1 = __nccwpck_require__(2415);
 const report_1 = __nccwpck_require__(9635);
 const HEADERS_ACCEPT = 'application/vnd.github+json';
 // Enough for a busy pull request; past this the action posts a new comment.
-const MAX_PAGES = 5;
+const MAX_PAGES = 10;
 /**
  * The action's one comment on the pull request: found again by its marker on a
  * re-run, created when the test starts and edited when it ends. Best effort: a
@@ -34455,11 +34458,15 @@ class PullRequestComment {
         }
     }
     /**
-     * The newest comment a bot (this action, as github-actions) left with the
-     * marker. A person's comment quoting the marker is never taken over.
+     * The newest comment this token's own account left with the marker: a bot
+     * (this action as github-actions, or a GitHub App), or with a personal
+     * access token the person it belongs to. Anyone else's comment quoting the
+     * marker is never taken over.
      */
     async findOwn() {
         let found;
+        // Asked for once, and only when a person's comment carries the marker.
+        let self;
         for (let page = 1; page <= MAX_PAGES; page++) {
             const res = await this.http.get(`${this.base}/repos/${this.repo}/issues/${this.number}/comments?per_page=100&page=${page}`, this.headers());
             const code = res.message.statusCode ?? 0;
@@ -34470,17 +34477,42 @@ class PullRequestComment {
             if (!Array.isArray(comments))
                 return found;
             for (const c of comments) {
-                if (typeof c.id === 'number' &&
-                    typeof c.body === 'string' &&
-                    c.body.startsWith(report_1.COMMENT_MARKER) &&
-                    c.user?.type === 'Bot') {
-                    found = c.id;
+                if (typeof c.id !== 'number' ||
+                    typeof c.body !== 'string' ||
+                    !c.body.startsWith(report_1.COMMENT_MARKER)) {
+                    continue;
                 }
+                if (c.user?.type === 'Bot') {
+                    found = c.id;
+                    continue;
+                }
+                if (self === undefined)
+                    self = await this.ownLogin();
+                if (self && c.user?.login === self)
+                    found = c.id;
             }
             if (comments.length < 100)
                 return found;
         }
         return found;
+    }
+    /**
+     * The account a personal access token acts as. GITHUB_TOKEN and GitHub App
+     * tokens cannot read /user (403): they comment as a bot, matched above.
+     */
+    async ownLogin() {
+        try {
+            const res = await this.http.get(`${this.base}/user`, this.headers());
+            const code = res.message.statusCode ?? 0;
+            const text = await res.readBody();
+            if (code < 200 || code >= 300)
+                return null;
+            const login = JSON.parse(text).login;
+            return typeof login === 'string' && login ? login : null;
+        }
+        catch {
+            return null;
+        }
     }
     async send(method, url, body) {
         const res = await this.http.request(method, url, JSON.stringify({ body }), {
@@ -34554,7 +34586,7 @@ const poll_1 = __nccwpck_require__(2148);
 const report_1 = __nccwpck_require__(9635);
 // The API's bounds on how long the tester may test (feature_tests.py).
 const MIN_MINUTES = 5;
-const MAX_MINUTES = 25;
+const MAX_MINUTES = 45;
 async function run() {
     let comment;
     let reportUrl = '';
@@ -34599,11 +34631,7 @@ async function run() {
         }
         const usePhysicalInput = core.getInput('use-physical-device').trim();
         const networkInput = core.getInput('network-conditions').trim();
-        const failOn = (0, validate_1.parseCsv)(core.getInput('fail-on') || 'failed,error,incomplete');
-        const unknown = failOn.filter((o) => !report_1.OUTCOMES.includes(o.toLowerCase()));
-        if (unknown.length) {
-            throw new errors_1.InvalidInputError(`\`fail-on\` has ${unknown.join(', ')}; use any of ${report_1.OUTCOMES.join(', ')}.`);
-        }
+        const failOn = (0, report_1.failOnOf)(core.getInput('fail-on'));
         const waitForResult = !(0, validate_1.parseBoolean)('async', core.getInput('async') || 'false');
         const timeoutMinutes = (0, validate_1.parseInteger)('timeout-minutes', core.getInput('timeout-minutes') || '90');
         const token = core.getInput('github-token').trim();
@@ -34650,7 +34678,7 @@ async function run() {
         await core.summary.addRaw(markdown, true).write();
         await comment?.write(markdown);
         logger_1.logger.info(`Feature test ${started.featureTestId}: ${outcome}`);
-        if (failOn.map((o) => o.toLowerCase()).includes(outcome)) {
+        if (failOn.includes(outcome)) {
             core.setFailed(`The feature test ended ${outcome}. Report: ${state.reportUrl || started.reportUrl}`);
         }
         else if (outcome === 'timeout') {
@@ -34715,10 +34743,13 @@ async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
             // The test's record is written a moment after the start answers, so a
             // read right after it can find nothing yet. Later, a 404 is real.
             const young = now() - startedAt < exports.NOT_FOUND_GRACE_MS;
-            if (!(err instanceof errors_1.ApiError && err.statusCode === 404 && young)) {
+            // Out of budget before the record showed up: the error is the answer.
+            const left = deadline - now();
+            if (!(err instanceof errors_1.ApiError && err.statusCode === 404 && young) ||
+                left <= 0) {
                 throw err;
             }
-            await pause(exports.MIN_READ_INTERVAL_MS);
+            await pause(Math.min(exports.MIN_READ_INTERVAL_MS, left));
             continue;
         }
         if (state.status !== last) {
@@ -34747,10 +34778,13 @@ Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.COMMENT_MARKER = exports.OUTCOMES = exports.FINISHED_STATUSES = void 0;
 exports.isFinished = isFinished;
 exports.outcomeOf = outcomeOf;
+exports.failOnOf = failOnOf;
 exports.startedMarkdown = startedMarkdown;
 exports.failedMarkdown = failedMarkdown;
 exports.resultMarkdown = resultMarkdown;
+const errors_1 = __nccwpck_require__(7268);
 const format_1 = __nccwpck_require__(432);
+const validate_1 = __nccwpck_require__(2661);
 /** Statuses after which a feature test changes no more. */
 exports.FINISHED_STATUSES = [
     'completed',
@@ -34784,6 +34818,21 @@ exports.OUTCOMES = [
     'cancelled',
     'timeout',
 ];
+/**
+ * The outcomes that fail the job, from the `fail-on` input. action.yml carries
+ * the default, so an empty value is one the workflow wrote: like `none`, it
+ * means no outcome fails the job and the result is only reported.
+ */
+function failOnOf(input) {
+    const outcomes = (0, validate_1.parseCsv)(input)
+        .map((o) => o.toLowerCase())
+        .filter((o) => o !== 'none');
+    const unknown = outcomes.filter((o) => !exports.OUTCOMES.includes(o));
+    if (unknown.length) {
+        throw new errors_1.InvalidInputError(`\`fail-on\` has ${unknown.join(', ')}; use any of ${exports.OUTCOMES.join(', ')}, or none.`);
+    }
+    return outcomes;
+}
 const ICON = {
     passed: '✅',
     failed: '❌',
@@ -34834,6 +34883,14 @@ function resultMarkdown(state, outcome) {
     ];
     if (outcome === 'timeout') {
         lines.push('', 'The action stopped waiting; the test goes on in MobileBoost.');
+    }
+    if (state.timeLimitMinutes) {
+        const limit = state.timeLimitMinutes > 0
+            ? `its ${state.timeLimitMinutes}-minute time limit`
+            : 'its time limit';
+        lines.push('', `Stopped at ${limit} before the tester finished: checks marked aborted ` +
+            'or not_run say nothing about the feature. Raise `minutes` or narrow ' +
+            'the description to cover them.');
     }
     if (state.summary)
         lines.push('', quote(state.summary));
@@ -34890,8 +34947,10 @@ function line(text) {
  * The tester writes these strings from what it saw in the app, and the app and
  * the PR body can steer it, so they must not turn into markup the bot vouches
  * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
- * or image syntax to disguise a URL, and no `#123` or `owner/repo#123`
- * references that ping other issues. Bare URLs still show as written.
+ * or image syntax to disguise a URL, and no `#123`, `GH-123` or
+ * `owner/repo#123` references that ping other issues. A URL stays readable but
+ * is not a link: a zero-width space keeps GitHub from making one, so nobody
+ * clicks through the bot's comment to an address the tester was fed.
  */
 function escape(text) {
     return text
@@ -34899,7 +34958,10 @@ function escape(text) {
         .replace(/[[\]()!#]/g, (c) => `\\${c}`)
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/@/g, '@​');
+        .replace(/@/g, '@​')
+        .replace(/\b(https?|ftp):\/\//gi, '$1:\u200b//')
+        .replace(/\bwww\./gi, 'www\u200b.')
+        .replace(/\bGH-(?=\d)/gi, (m) => `${m}\u200b`);
 }
 
 
@@ -34966,6 +35028,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 // A feature test read is a long poll: the server holds it up to this long.
 exports.FEATURE_TEST_WAIT_SECONDS = 40;
 const FEATURE_TEST_READ_TIMEOUT_MS = (exports.FEATURE_TEST_WAIT_SECONDS + 30) * 1000;
+// A start resolves the build, finds a device and dispatches before it answers,
+// and is never sent twice: give it room rather than give up on a running test.
+const FEATURE_TEST_START_TIMEOUT_MS = 120_000;
 function createClient(apiKey, baseUrl) {
     const base = baseUrl.replace(/\/+$/, '');
     const http = new http_client_1.HttpClient(USER_AGENT);
@@ -35159,11 +35224,21 @@ function createClient(apiKey, baseUrl) {
             // a second test. withRetry only retries 5xx and network errors, which a
             // start that reached the server answers as 502 at most; the price of
             // not retrying those is a failed step, not a duplicate test.
-            const body = await withRetry('startFeatureTest', REQUEST_TIMEOUT_MS, () => http.post(url, JSON.stringify(payload), {
-                ...authHeader,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-            }), 1);
+            let body;
+            try {
+                body = await withRetry('startFeatureTest', FEATURE_TEST_START_TIMEOUT_MS, () => http.post(url, JSON.stringify(payload), {
+                    ...authHeader,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                }), 1);
+            }
+            catch (err) {
+                if (err instanceof errors_1.TimeoutError) {
+                    throw new errors_1.TimeoutError(`${err.message} The test may have started all the same: look at ` +
+                        'the feature tests in MobileBoost before running this again.');
+                }
+                throw err;
+            }
             return normalizeFeatureTest(parseJson(body, url));
         },
         async getFeatureTest(id, waitSeconds = 0) {
@@ -35353,7 +35428,19 @@ function normalizeFeatureTest(json) {
             scope: asString(b['scope']),
         })),
         questions: questionsOf(json),
+        timeLimitMinutes: timeLimitOf(json['timeLimit']),
     };
+}
+/**
+ * The minutes a test was stopped at, when the device host cut it at its time
+ * limit before the tester finished (`timeLimit` in the API's view); else 0.
+ */
+function timeLimitOf(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return 0;
+    const minutes = asNumber(value['minutes']);
+    // Present without a usable number still means "stopped at the limit".
+    return minutes > 0 ? minutes : -1;
 }
 /**
  * The questions the tester asked while testing (`asked`, with any answer),

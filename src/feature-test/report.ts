@@ -1,5 +1,7 @@
+import { InvalidInputError } from '../lib/errors';
 import { formatDuration } from '../lib/format';
 import { FeatureTestState } from '../lib/types';
+import { parseCsv } from '../lib/validate';
 
 /** Statuses after which a feature test changes no more. */
 export const FINISHED_STATUSES = [
@@ -36,6 +38,24 @@ export const OUTCOMES = [
   'cancelled',
   'timeout',
 ];
+
+/**
+ * The outcomes that fail the job, from the `fail-on` input. action.yml carries
+ * the default, so an empty value is one the workflow wrote: like `none`, it
+ * means no outcome fails the job and the result is only reported.
+ */
+export function failOnOf(input: string): string[] {
+  const outcomes = parseCsv(input)
+    .map((o) => o.toLowerCase())
+    .filter((o) => o !== 'none');
+  const unknown = outcomes.filter((o) => !OUTCOMES.includes(o));
+  if (unknown.length) {
+    throw new InvalidInputError(
+      `\`fail-on\` has ${unknown.join(', ')}; use any of ${OUTCOMES.join(', ')}, or none.`,
+    );
+  }
+  return outcomes;
+}
 
 const ICON: Record<string, string> = {
   passed: '✅',
@@ -100,6 +120,18 @@ export function resultMarkdown(
     lines.push(
       '',
       'The action stopped waiting; the test goes on in MobileBoost.',
+    );
+  }
+  if (state.timeLimitMinutes) {
+    const limit =
+      state.timeLimitMinutes > 0
+        ? `its ${state.timeLimitMinutes}-minute time limit`
+        : 'its time limit';
+    lines.push(
+      '',
+      `Stopped at ${limit} before the tester finished: checks marked aborted ` +
+        'or not_run say nothing about the feature. Raise `minutes` or narrow ' +
+        'the description to cover them.',
     );
   }
   if (state.summary) lines.push('', quote(state.summary));
@@ -170,8 +202,10 @@ function line(text: string): string {
  * The tester writes these strings from what it saw in the app, and the app and
  * the PR body can steer it, so they must not turn into markup the bot vouches
  * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
- * or image syntax to disguise a URL, and no `#123` or `owner/repo#123`
- * references that ping other issues. Bare URLs still show as written.
+ * or image syntax to disguise a URL, and no `#123`, `GH-123` or
+ * `owner/repo#123` references that ping other issues. A URL stays readable but
+ * is not a link: a zero-width space keeps GitHub from making one, so nobody
+ * clicks through the bot's comment to an address the tester was fed.
  */
 function escape(text: string): string {
   return text
@@ -179,5 +213,8 @@ function escape(text: string): string {
     .replace(/[[\]()!#]/g, (c) => `\\${c}`)
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/@/g, '@​');
+    .replace(/@/g, '@​')
+    .replace(/\b(https?|ftp):\/\//gi, '$1:\u200b//')
+    .replace(/\bwww\./gi, 'www\u200b.')
+    .replace(/\bGH-(?=\d)/gi, (m) => `${m}\u200b`);
 }

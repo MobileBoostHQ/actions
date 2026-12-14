@@ -2,18 +2,13 @@ import * as core from '@actions/core';
 import { createClient } from '../lib/client';
 import { InvalidInputError, MobileBoostError } from '../lib/errors';
 import { logger } from '../lib/logger';
-import {
-  parseBoolean,
-  parseCsv,
-  parseInteger,
-  parseJsonObject,
-} from '../lib/validate';
+import { parseBoolean, parseInteger, parseJsonObject } from '../lib/validate';
 import { buildBrief, readPullRequest } from './brief';
 import { PullRequestComment } from './comment';
 import { waitFor } from './poll';
 import {
   failedMarkdown,
-  OUTCOMES,
+  failOnOf,
   outcomeOf,
   resultMarkdown,
   startedMarkdown,
@@ -21,7 +16,7 @@ import {
 
 // The API's bounds on how long the tester may test (feature_tests.py).
 const MIN_MINUTES = 5;
-const MAX_MINUTES = 25;
+const MAX_MINUTES = 45;
 
 async function run(): Promise<void> {
   let comment: PullRequestComment | undefined;
@@ -84,15 +79,7 @@ async function run(): Promise<void> {
     }
     const usePhysicalInput = core.getInput('use-physical-device').trim();
     const networkInput = core.getInput('network-conditions').trim();
-    const failOn = parseCsv(
-      core.getInput('fail-on') || 'failed,error,incomplete',
-    );
-    const unknown = failOn.filter((o) => !OUTCOMES.includes(o.toLowerCase()));
-    if (unknown.length) {
-      throw new InvalidInputError(
-        `\`fail-on\` has ${unknown.join(', ')}; use any of ${OUTCOMES.join(', ')}.`,
-      );
-    }
+    const failOn = failOnOf(core.getInput('fail-on'));
     const waitForResult = !parseBoolean(
       'async',
       core.getInput('async') || 'false',
@@ -167,7 +154,7 @@ async function run(): Promise<void> {
     await comment?.write(markdown);
 
     logger.info(`Feature test ${started.featureTestId}: ${outcome}`);
-    if (failOn.map((o) => o.toLowerCase()).includes(outcome)) {
+    if (failOn.includes(outcome)) {
       core.setFailed(
         `The feature test ended ${outcome}. Report: ${state.reportUrl || started.reportUrl}`,
       );

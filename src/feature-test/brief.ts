@@ -57,8 +57,13 @@ export function commandNotes(comment: string | undefined): string {
   if (!comment) return '';
   for (const line of comment.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed.toLowerCase().startsWith(COMMAND)) {
-      return trimmed.slice(COMMAND.length).trim();
+    // The command as a whole word: "/mobileboost testing" is not it.
+    const rest = trimmed.slice(COMMAND.length);
+    if (
+      trimmed.toLowerCase().startsWith(COMMAND) &&
+      (rest === '' || /^\s/.test(rest))
+    ) {
+      return rest.trim();
     }
   }
   return '';

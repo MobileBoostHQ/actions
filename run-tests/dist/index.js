@@ -34308,6 +34308,9 @@ const REQUEST_TIMEOUT_MS = 30_000;
 // A feature test read is a long poll: the server holds it up to this long.
 exports.FEATURE_TEST_WAIT_SECONDS = 40;
 const FEATURE_TEST_READ_TIMEOUT_MS = (exports.FEATURE_TEST_WAIT_SECONDS + 30) * 1000;
+// A start resolves the build, finds a device and dispatches before it answers,
+// and is never sent twice: give it room rather than give up on a running test.
+const FEATURE_TEST_START_TIMEOUT_MS = 120_000;
 function createClient(apiKey, baseUrl) {
     const base = baseUrl.replace(/\/+$/, '');
     const http = new http_client_1.HttpClient(USER_AGENT);
@@ -34501,11 +34504,21 @@ function createClient(apiKey, baseUrl) {
             // a second test. withRetry only retries 5xx and network errors, which a
             // start that reached the server answers as 502 at most; the price of
             // not retrying those is a failed step, not a duplicate test.
-            const body = await withRetry('startFeatureTest', REQUEST_TIMEOUT_MS, () => http.post(url, JSON.stringify(payload), {
-                ...authHeader,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-            }), 1);
+            let body;
+            try {
+                body = await withRetry('startFeatureTest', FEATURE_TEST_START_TIMEOUT_MS, () => http.post(url, JSON.stringify(payload), {
+                    ...authHeader,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                }), 1);
+            }
+            catch (err) {
+                if (err instanceof errors_1.TimeoutError) {
+                    throw new errors_1.TimeoutError(`${err.message} The test may have started all the same: look at ` +
+                        'the feature tests in MobileBoost before running this again.');
+                }
+                throw err;
+            }
             return normalizeFeatureTest(parseJson(body, url));
         },
         async getFeatureTest(id, waitSeconds = 0) {
@@ -34695,7 +34708,19 @@ function normalizeFeatureTest(json) {
             scope: asString(b['scope']),
         })),
         questions: questionsOf(json),
+        timeLimitMinutes: timeLimitOf(json['timeLimit']),
     };
+}
+/**
+ * The minutes a test was stopped at, when the device host cut it at its time
+ * limit before the tester finished (`timeLimit` in the API's view); else 0.
+ */
+function timeLimitOf(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+        return 0;
+    const minutes = asNumber(value['minutes']);
+    // Present without a usable number still means "stopped at the limit".
+    return minutes > 0 ? minutes : -1;
 }
 /**
  * The questions the tester asked while testing (`asked`, with any answer),

@@ -5,7 +5,7 @@ This repo ships four composable actions:
 
 - **`upload-build`** — upload an iOS/Android build (`.apk`, `.ipa`, `.zip` or `.tar.gz`) and get back a `build-id`.
 - **`run-tests`** — trigger a test run against an uploaded build, optionally wait for it, and surface pass/fail.
-- **`feature-test`** — have a MobileBoost tester try the feature a pull request changes, on a device, and report the verdict on the pull request.
+- **`feature-test`**: have a MobileBoost tester try the feature a pull request changes, on a device, and report the verdict on the pull request.
 - **`setup-local-tunnel`** — open a MobileBoost Local tunnel so the app under test can reach services inside your network, and close it again however the job ends.
 
 They are intentionally separate so you can upload once and fan out into multiple
@@ -338,7 +338,7 @@ or an emulator, and reports what it checked, the bugs it found and a verdict:
 body are the brief, so describe the change there the way you would for a
 reviewer: what changed, where it is in the app, and what should happen.
 
-A test takes 10 to 30 minutes and counts against your organisation's feature
+A test takes 5 to 45 minutes and counts against your organisation's feature
 test allowance, so start it on purpose rather than on every push: a label, or
 a `/mobileboost test` comment. Text after the command is added to the test
 plan: `/mobileboost test the empty list too`.
@@ -353,20 +353,24 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
-  feature-test:
+  # Builds the pull request's code. No secrets here: whatever runs during the
+  # build (a dependency's install script, a Gradle plugin) finds nothing to take.
+  build:
     if: >-
       (github.event_name == 'pull_request' && github.event.label.name == 'mobileboost-test') ||
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        startsWith(github.event.comment.body, '/mobileboost test'))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     concurrency:
       group: feature-test-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
-      # The build runs the PR's code with your secrets loaded: only for someone
-      # who can push here, only for a PR from this repo, at the commit asked for.
+      # Only for someone who can push here, only for a PR from this repo, at
+      # the commit asked for.
       - name: Check who asked and what to build
         id: pr
         env:
@@ -394,12 +398,30 @@ jobs:
       # Your build steps that produce an .apk (or an iOS simulator .zip).
       # Don't save dependency caches here: see below.
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: feature-test-build
+          path: app/build/outputs/apk/release/*.apk
+          retention-days: 1
+
+  # Holds the secrets and never checks out or runs the pull request's code.
+  feature-test:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: feature-test-build
+          path: build
+
       - uses: MobileBoostHQ/actions/upload-build@v1
         id: upload
         with:
           api-key: ${{ secrets.MOBILEBOOST_API_KEY }}
           organisation-id: ${{ vars.MOBILEBOOST_ORG_ID }}
-          build-path: app/build/outputs/apk/release/*.apk
+          build-path: build/*.apk
 
       - uses: MobileBoostHQ/actions/feature-test@v1
         with:
@@ -409,10 +431,15 @@ jobs:
 ```
 
 Comment events run the workflow file on the default branch, so the comment
-trigger works once this workflow is merged there. Because a comment-started
-job has your secrets and builds the pull request's code, the first step keeps
-it safe:
+trigger works once this workflow is merged there. A comment-started workflow
+has your secrets and builds the pull request's code, so the two are kept
+apart:
 
+- **Two jobs.** `build` runs the pull request's code and has no secrets;
+  `feature-test` has the API key and only takes the finished build as an
+  artifact. Code that runs during a build, a dependency's install script
+  included, shares a machine with every later step of its job: in one job it
+  could reach the key those steps are given.
 - **Only people who can push** start a test. GitHub's `author_association` is
   not enough: `MEMBER` and `COLLABORATOR` include read-only access.
 - **No fork pull requests.** Their code would run with your secrets. Test a
@@ -421,6 +448,15 @@ it safe:
   checked, not `refs/pull/N/head`, which a later push moves.
 - **No dependency caches.** A comment-started job saves caches in the default
   branch's scope, where later builds of `main` would restore them.
+- **A pull request you have read.** Its title and body become the tester's
+  brief. For one a bot wrote (a dependency update quotes other people's
+  release notes), set `description` yourself.
+
+`@v1` follows our releases. To review each update before it runs with your
+key, pin the actions to a commit SHA instead.
+
+If a build should not start your build-triggered schedules, give those
+schedules a build metadata filter and set `metadata` on `upload-build`.
 
 ### Inputs
 
@@ -431,12 +467,12 @@ it safe:
 | `bundle-id` / `platform`        | no       |                           | Test the app installed on your organisation's device instead of a build.                                              |
 | `description`                   | no       | PR title and body         | What changed, where, and what should happen.                                                                          |
 | `title`, `test-plan`, `context` | no       |                           | Name, steps to cover, and anything else the tester should know (accounts, data). The PR link is added to the context. |
-| `minutes`                       | no       | `20`                      | How long the tester may test, 5 to 25.                                                                                |
+| `minutes`                       | no       | `45`                      | How long the tester may test, 5 to 45.                                                                                |
 | `use-physical-device`           | no       | a phone when you have one | `false` for an emulator or simulator.                                                                                 |
 | `network-conditions`            | no       |                           | JSON, e.g. `{"offline": true}`. Emulators and simulators only.                                                        |
 | `tunnel-name`                   | no       |                           | A MobileBoost Local tunnel from `setup-local-tunnel`.                                                                 |
 | `github-token`                  | no       |                           | Comment the result on the PR. Needs `pull-requests: write`.                                                           |
-| `fail-on`                       | no       | `failed,error,incomplete` | Outcomes that fail the job. `blocked` and `inconclusive` only warn by default.                                        |
+| `fail-on`                       | no       | `failed,error,incomplete` | Outcomes that fail the job. `blocked` and `inconclusive` only warn by default. `none` only reports.                   |
 | `async`                         | no       | `false`                   | Start the test without waiting.                                                                                       |
 | `timeout-minutes`               | no       | `90`                      | How long to wait; the test continues in MobileBoost after.                                                            |
 
@@ -449,8 +485,10 @@ verdict, or `error`, `incomplete`, `cancelled` or `timeout`).
 
 The tester may ask a question when the brief leaves something open. In CI
 nobody answers: it tests what does not depend on the answer and lists the open
-question in the report. Put accounts, data and flags in the PR body or in
-`context` to avoid that. The API (`POST /feature-tests/{id}/answers`) and the
+question in the report. To avoid that, describe the data and flags in the PR
+body, and give test accounts through `context` from a secret, or keep them as
+environment variables in MobileBoost. Not in the PR body: everyone who can
+read the repo reads it. The API (`POST /feature-tests/{id}/answers`) and the
 Platform MCP can answer while the test runs.
 
 ---

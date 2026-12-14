@@ -42,10 +42,15 @@ export async function waitFor(
       // The test's record is written a moment after the start answers, so a
       // read right after it can find nothing yet. Later, a 404 is real.
       const young = now() - startedAt < NOT_FOUND_GRACE_MS;
-      if (!(err instanceof ApiError && err.statusCode === 404 && young)) {
+      // Out of budget before the record showed up: the error is the answer.
+      const left = deadline - now();
+      if (
+        !(err instanceof ApiError && err.statusCode === 404 && young) ||
+        left <= 0
+      ) {
         throw err;
       }
-      await pause(MIN_READ_INTERVAL_MS);
+      await pause(Math.min(MIN_READ_INTERVAL_MS, left));
       continue;
     }
     if (state.status !== last) {

@@ -4,7 +4,7 @@ import { COMMENT_MARKER } from './report';
 
 const HEADERS_ACCEPT = 'application/vnd.github+json';
 // Enough for a busy pull request; past this the action posts a new comment.
-const MAX_PAGES = 5;
+const MAX_PAGES = 10;
 
 /**
  * The action's one comment on the pull request: found again by its marker on a
@@ -66,11 +66,15 @@ export class PullRequestComment {
   }
 
   /**
-   * The newest comment a bot (this action, as github-actions) left with the
-   * marker. A person's comment quoting the marker is never taken over.
+   * The newest comment this token's own account left with the marker: a bot
+   * (this action as github-actions, or a GitHub App), or with a personal
+   * access token the person it belongs to. Anyone else's comment quoting the
+   * marker is never taken over.
    */
   private async findOwn(): Promise<number | undefined> {
     let found: number | undefined;
+    // Asked for once, and only when a person's comment carries the marker.
+    let self: string | null | undefined;
     for (let page = 1; page <= MAX_PAGES; page++) {
       const res = await this.http.get(
         `${this.base}/repos/${this.repo}/issues/${this.number}/comments?per_page=100&page=${page}`,
@@ -82,22 +86,44 @@ export class PullRequestComment {
       const comments = JSON.parse(text) as {
         id?: unknown;
         body?: unknown;
-        user?: { type?: unknown };
+        user?: { type?: unknown; login?: unknown };
       }[];
       if (!Array.isArray(comments)) return found;
       for (const c of comments) {
         if (
-          typeof c.id === 'number' &&
-          typeof c.body === 'string' &&
-          c.body.startsWith(COMMENT_MARKER) &&
-          c.user?.type === 'Bot'
+          typeof c.id !== 'number' ||
+          typeof c.body !== 'string' ||
+          !c.body.startsWith(COMMENT_MARKER)
         ) {
-          found = c.id;
+          continue;
         }
+        if (c.user?.type === 'Bot') {
+          found = c.id;
+          continue;
+        }
+        if (self === undefined) self = await this.ownLogin();
+        if (self && c.user?.login === self) found = c.id;
       }
       if (comments.length < 100) return found;
     }
     return found;
+  }
+
+  /**
+   * The account a personal access token acts as. GITHUB_TOKEN and GitHub App
+   * tokens cannot read /user (403): they comment as a bot, matched above.
+   */
+  private async ownLogin(): Promise<string | null> {
+    try {
+      const res = await this.http.get(`${this.base}/user`, this.headers());
+      const code = res.message.statusCode ?? 0;
+      const text = await res.readBody();
+      if (code < 200 || code >= 300) return null;
+      const login = (JSON.parse(text) as { login?: unknown }).login;
+      return typeof login === 'string' && login ? login : null;
+    } catch {
+      return null;
+    }
   }
 
   private async send(
