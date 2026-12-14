@@ -139,6 +139,9 @@ async function run(): Promise<void> {
       client.getFeatureTest.bind(client),
       started.featureTestId,
       timeoutMinutes * 60_000,
+      undefined,
+      undefined,
+      started,
     );
     const outcome = outcomeOf(state, timedOut);
     core.setOutput('status', state.status);

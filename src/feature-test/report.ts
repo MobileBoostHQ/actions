@@ -39,15 +39,20 @@ export const OUTCOMES = [
   'timeout',
 ];
 
+/** What `fail-on` is when the workflow leaves it out, or leaves it empty. */
+export const DEFAULT_FAIL_ON = 'failed,error,incomplete';
+
 /**
- * The outcomes that fail the job, from the `fail-on` input. action.yml carries
- * the default, so an empty value is one the workflow wrote: like `none`, it
- * means no outcome fails the job and the result is only reported.
+ * The outcomes that fail the job, from the `fail-on` input. Only the word
+ * `none` turns failing off. An empty value is the default, not "nothing": a
+ * workflow that writes `fail-on: ${{ vars.UNSET }}` must not lose its gate
+ * without anyone noticing.
  */
 export function failOnOf(input: string): string[] {
-  const outcomes = parseCsv(input)
-    .map((o) => o.toLowerCase())
-    .filter((o) => o !== 'none');
+  const named = parseCsv(input).map((o) => o.toLowerCase());
+  const outcomes = (named.length ? named : parseCsv(DEFAULT_FAIL_ON)).filter(
+    (o) => o !== 'none',
+  );
   const unknown = outcomes.filter((o) => !OUTCOMES.includes(o));
   if (unknown.length) {
     throw new InvalidInputError(
@@ -204,17 +209,19 @@ function line(text: string): string {
  * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
  * or image syntax to disguise a URL, and no `#123`, `GH-123` or
  * `owner/repo#123` references that ping other issues. A URL stays readable but
- * is not a link: a zero-width space keeps GitHub from making one, so nobody
- * clicks through the bot's comment to an address the tester was fed.
+ * is not a link, so nobody clicks through the bot's comment to an address the
+ * tester was fed. Where a backslash does not stop GitHub (it still links
+ * `\#123` and a URL after `_` or a digit), a zero-width space does.
  */
 function escape(text: string): string {
   return text
     .replace(/\\/g, '\\\\')
-    .replace(/[[\]()!#]/g, (c) => `\\${c}`)
+    .replace(/[[\]()!]/g, (c) => `\\${c}`)
+    .replace(/#/g, '#\u200b')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/@/g, '@​')
-    .replace(/\b(https?|ftp):\/\//gi, '$1:\u200b//')
-    .replace(/\bwww\./gi, 'www\u200b.')
-    .replace(/\bGH-(?=\d)/gi, (m) => `${m}\u200b`);
+    .replace(/(https?|ftp):\/\//gi, '$1:\u200b//')
+    .replace(/www\./gi, 'www\u200b.')
+    .replace(/GH-(?=\d)/gi, (m) => `${m}\u200b`);
 }

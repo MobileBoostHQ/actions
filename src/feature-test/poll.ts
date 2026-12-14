@@ -18,13 +18,18 @@ export const NOT_FOUND_GRACE_MS = 120_000;
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Long-polls until the test finishes or the budget runs out. */
+/**
+ * Long-polls until the test finishes or the budget runs out. `started` is what
+ * the start answered: the state to report when the budget ends before the
+ * test's record could be read at all.
+ */
 export async function waitFor(
   read: (id: string, waitSeconds?: number) => Promise<FeatureTestState>,
   id: string,
   budgetMs: number,
   now: () => number = Date.now,
   pause: (ms: number) => Promise<void> = sleep,
+  started?: FeatureTestState,
 ): Promise<{ state: FeatureTestState; timedOut: boolean }> {
   const startedAt = now();
   const deadline = startedAt + budgetMs;
@@ -42,15 +47,17 @@ export async function waitFor(
       // The test's record is written a moment after the start answers, so a
       // read right after it can find nothing yet. Later, a 404 is real.
       const young = now() - startedAt < NOT_FOUND_GRACE_MS;
-      // Out of budget before the record showed up: the error is the answer.
-      const left = deadline - now();
-      if (
-        !(err instanceof ApiError && err.statusCode === 404 && young) ||
-        left <= 0
-      ) {
+      if (!(err instanceof ApiError && err.statusCode === 404 && young)) {
         throw err;
       }
-      await pause(Math.min(MIN_READ_INTERVAL_MS, left));
+      // Out of budget before the record showed up: the test was started and
+      // goes on, which is a timeout like any other, not a failed step.
+      const remaining = deadline - now();
+      if (remaining <= 0) {
+        if (started) return { state: started, timedOut: true };
+        throw err;
+      }
+      await pause(Math.min(MIN_READ_INTERVAL_MS, remaining));
       continue;
     }
     if (state.status !== last) {

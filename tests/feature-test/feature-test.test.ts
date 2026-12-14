@@ -451,7 +451,7 @@ describe('review fixes', () => {
     expect(md).toContain('\\[the fix\\]\\(https:\u200b//evil.example\\)');
     expect(md).not.toContain('![x]');
     expect(md).toContain(
-      '- Crash \\# Heading fixed in octo/repo\\#12 _(major)_',
+      '- Crash #\u200b Heading fixed in octo/repo#\u200b12 _(major)_',
     );
     expect(md).toContain('| pass \\| injected | x |');
   });
@@ -578,7 +578,9 @@ describe('second review fixes', () => {
       'error',
       'incomplete',
     ]);
-    expect(failOnOf('')).toEqual([]);
+    // Empty is the default, not "nothing": an unset variable keeps the gate.
+    expect(failOnOf('')).toEqual(['failed', 'error', 'incomplete']);
+    expect(failOnOf(' , ')).toEqual(['failed', 'error', 'incomplete']);
     expect(failOnOf('none')).toEqual([]);
     expect(failOnOf('Failed, TIMEOUT')).toEqual(['failed', 'timeout']);
     expect(() => failOnOf('broken')).toThrow('or none');
@@ -613,6 +615,23 @@ describe('second review fixes', () => {
     expect(pauses).toEqual([MIN_READ_INTERVAL_MS, MIN_READ_INTERVAL_MS, 5_000]);
   });
 
+  it('reports a timeout when the budget ends before the record shows', async () => {
+    let clock = 0;
+    const result = await waitFor(
+      () => Promise.reject(new ApiError(404, 'not yet')),
+      'ft1',
+      0,
+      () => clock,
+      (ms) => {
+        clock += ms;
+        return Promise.resolve();
+      },
+      state({ status: 'queued' }),
+    );
+    expect(result.timedOut).toBe(true);
+    expect(result.state.status).toBe('queued');
+  });
+
   it('reads the time limit a test was stopped at', async () => {
     nock(BASE)
       .get('/feature-tests/ft1')
@@ -640,13 +659,19 @@ describe('second review fixes', () => {
       state({
         status: 'completed',
         verdict: 'failed',
-        summary: 'See https://evil.example/x and www.evil.example, GH-12.',
+        summary:
+          'See https://evil.example/x and www.evil.example, GH-12, ' +
+          '_https://evil.example/y 1www.evil.example and octo/repo#7.',
       }),
       'failed',
     );
     expect(md).not.toContain('https://evil.example');
     expect(md).not.toContain('www.evil.example');
     expect(md).not.toContain('GH-12');
+    expect(md).not.toMatch(/https?:\/\/evil/);
+    expect(md).not.toContain('repo#7');
+    expect(md).not.toContain('repo\\#7');
+    expect(md).toContain('repo#\u200b7');
     expect(md).toContain('https:\u200b//evil.example/x');
     // The report link is the action's own and stays one.
     expect(md).toContain('](https://platform.mobileboost.io/reports/ft1/e1)');

@@ -367,7 +367,7 @@ jobs:
       contents: read
       pull-requests: read
     concurrency:
-      group: feature-test-${{ github.event.pull_request.number || github.event.issue.number }}
+      group: feature-test-build-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
       # Only for someone who can push here, only for a PR from this repo, at
       # the commit asked for.
@@ -410,6 +410,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
+    # One test at a time on a pull request: a second one waits for the first,
+    # also while the first is already past its build.
+    concurrency:
+      group: feature-test-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
       - uses: actions/download-artifact@v4
         with:

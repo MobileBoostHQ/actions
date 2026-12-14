@@ -67,8 +67,8 @@ inputs:
   fail-on:
     description: |
       Comma-separated outcomes that fail the job: passed, failed, blocked,
-      inconclusive, error, incomplete, cancelled, timeout. `none` (or an empty
-      value) never fails the job: the result is reported only.
+      inconclusive, error, incomplete, cancelled, timeout. `none` never fails
+      the job: the result is reported only.
     required: false
     default: 'failed,error,incomplete'
   async:

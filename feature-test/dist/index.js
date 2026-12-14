@@ -34668,7 +34668,7 @@ async function run() {
             core.setOutput('status', started.status);
             return;
         }
-        const { state, timedOut } = await (0, poll_1.waitFor)(client.getFeatureTest.bind(client), started.featureTestId, timeoutMinutes * 60_000);
+        const { state, timedOut } = await (0, poll_1.waitFor)(client.getFeatureTest.bind(client), started.featureTestId, timeoutMinutes * 60_000, undefined, undefined, started);
         const outcome = (0, report_1.outcomeOf)(state, timedOut);
         core.setOutput('status', state.status);
         core.setOutput('verdict', state.verdict);
@@ -34727,8 +34727,12 @@ exports.MIN_READ_INTERVAL_MS = 10_000;
 /** How long after the start a "not found" means "not written yet". */
 exports.NOT_FOUND_GRACE_MS = 120_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-/** Long-polls until the test finishes or the budget runs out. */
-async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
+/**
+ * Long-polls until the test finishes or the budget runs out. `started` is what
+ * the start answered: the state to report when the budget ends before the
+ * test's record could be read at all.
+ */
+async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep, started) {
     const startedAt = now();
     const deadline = startedAt + budgetMs;
     let last = '';
@@ -34743,13 +34747,18 @@ async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
             // The test's record is written a moment after the start answers, so a
             // read right after it can find nothing yet. Later, a 404 is real.
             const young = now() - startedAt < exports.NOT_FOUND_GRACE_MS;
-            // Out of budget before the record showed up: the error is the answer.
-            const left = deadline - now();
-            if (!(err instanceof errors_1.ApiError && err.statusCode === 404 && young) ||
-                left <= 0) {
+            if (!(err instanceof errors_1.ApiError && err.statusCode === 404 && young)) {
                 throw err;
             }
-            await pause(Math.min(exports.MIN_READ_INTERVAL_MS, left));
+            // Out of budget before the record showed up: the test was started and
+            // goes on, which is a timeout like any other, not a failed step.
+            const remaining = deadline - now();
+            if (remaining <= 0) {
+                if (started)
+                    return { state: started, timedOut: true };
+                throw err;
+            }
+            await pause(Math.min(exports.MIN_READ_INTERVAL_MS, remaining));
             continue;
         }
         if (state.status !== last) {
@@ -34775,7 +34784,7 @@ async function waitFor(read, id, budgetMs, now = Date.now, pause = sleep) {
 "use strict";
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-exports.COMMENT_MARKER = exports.OUTCOMES = exports.FINISHED_STATUSES = void 0;
+exports.COMMENT_MARKER = exports.DEFAULT_FAIL_ON = exports.OUTCOMES = exports.FINISHED_STATUSES = void 0;
 exports.isFinished = isFinished;
 exports.outcomeOf = outcomeOf;
 exports.failOnOf = failOnOf;
@@ -34818,15 +34827,17 @@ exports.OUTCOMES = [
     'cancelled',
     'timeout',
 ];
+/** What `fail-on` is when the workflow leaves it out, or leaves it empty. */
+exports.DEFAULT_FAIL_ON = 'failed,error,incomplete';
 /**
- * The outcomes that fail the job, from the `fail-on` input. action.yml carries
- * the default, so an empty value is one the workflow wrote: like `none`, it
- * means no outcome fails the job and the result is only reported.
+ * The outcomes that fail the job, from the `fail-on` input. Only the word
+ * `none` turns failing off. An empty value is the default, not "nothing": a
+ * workflow that writes `fail-on: ${{ vars.UNSET }}` must not lose its gate
+ * without anyone noticing.
  */
 function failOnOf(input) {
-    const outcomes = (0, validate_1.parseCsv)(input)
-        .map((o) => o.toLowerCase())
-        .filter((o) => o !== 'none');
+    const named = (0, validate_1.parseCsv)(input).map((o) => o.toLowerCase());
+    const outcomes = (named.length ? named : (0, validate_1.parseCsv)(exports.DEFAULT_FAIL_ON)).filter((o) => o !== 'none');
     const unknown = outcomes.filter((o) => !exports.OUTCOMES.includes(o));
     if (unknown.length) {
         throw new errors_1.InvalidInputError(`\`fail-on\` has ${unknown.join(', ')}; use any of ${exports.OUTCOMES.join(', ')}, or none.`);
@@ -34949,19 +34960,21 @@ function line(text) {
  * for: no HTML (or a way to close the hidden marker), no @-mentions, no link
  * or image syntax to disguise a URL, and no `#123`, `GH-123` or
  * `owner/repo#123` references that ping other issues. A URL stays readable but
- * is not a link: a zero-width space keeps GitHub from making one, so nobody
- * clicks through the bot's comment to an address the tester was fed.
+ * is not a link, so nobody clicks through the bot's comment to an address the
+ * tester was fed. Where a backslash does not stop GitHub (it still links
+ * `\#123` and a URL after `_` or a digit), a zero-width space does.
  */
 function escape(text) {
     return text
         .replace(/\\/g, '\\\\')
-        .replace(/[[\]()!#]/g, (c) => `\\${c}`)
+        .replace(/[[\]()!]/g, (c) => `\\${c}`)
+        .replace(/#/g, '#\u200b')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/@/g, '@​')
-        .replace(/\b(https?|ftp):\/\//gi, '$1:\u200b//')
-        .replace(/\bwww\./gi, 'www\u200b.')
-        .replace(/\bGH-(?=\d)/gi, (m) => `${m}\u200b`);
+        .replace(/(https?|ftp):\/\//gi, '$1:\u200b//')
+        .replace(/www\./gi, 'www\u200b.')
+        .replace(/GH-(?=\d)/gi, (m) => `${m}\u200b`);
 }
 
 
