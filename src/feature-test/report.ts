@@ -114,6 +114,11 @@ export function resultMarkdown(
   state: FeatureTestState,
   outcome: string,
 ): string {
+  // No JSON column when the links are off: see withoutAgentLinks.
+  const agentUrl = safeUrl(state.agentReportUrl);
+  const agentLinks =
+    Boolean(agentUrl) ||
+    state.checks.some((check) => safeUrl(check.agentReportUrl));
   const lines: string[] = [
     COMMENT_MARKER,
     `### MobileBoost feature test: ${line(state.feature) || state.featureTestId}`,
@@ -149,16 +154,18 @@ export function resultMarkdown(
       '',
       `**Checks (${state.checks.length})**`,
       '',
-      `| Result | Expectation | ${LINK_COLUMNS} |`,
-      '| --- | --- | --- | --- |',
+      `| Result | Expectation | Platform link |${agentLinks ? ' JSON link |' : ''}`,
+      `| --- | --- | --- |${agentLinks ? ' --- |' : ''}`,
     );
     for (const check of state.checks.slice(0, 15)) {
       lines.push(
-        `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`,
+        `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check, agentLinks)} |`,
       );
     }
     if (state.checks.length > 15)
-      lines.push(`| ... | and ${state.checks.length - 15} more | | |`);
+      lines.push(
+        `| ... | and ${state.checks.length - 15} more | |${agentLinks ? ' |' : ''}`,
+      );
   }
   if (state.questions.length) {
     lines.push('', '**Questions asked during testing**');
@@ -173,7 +180,6 @@ export function resultMarkdown(
     '',
     `[Open the full report](${state.reportUrl}) for screenshots and the recording.`,
   );
-  const agentUrl = safeUrl(state.agentReportUrl);
   if (agentUrl) {
     lines.push(
       '',
@@ -185,20 +191,34 @@ export function resultMarkdown(
 }
 
 /** The two link columns every bug and check row ends on. */
-const LINK_COLUMNS = 'Platform link | JSON link';
-
 /**
- * The two link cells of one check: the report in the web app, opened
- * on it, and the same place as JSON for a coding agent. A cell is empty when
- * the API sent no such link.
+ * The link cells of one check: the report in the web app, opened on it, and,
+ * when the comment has that column, the same place as JSON for a coding
+ * agent. A cell is empty when the API sent no such link.
  */
-function linkCells(item: {
-  reportUrl: string;
-  agentReportUrl: string;
-}): string {
+function linkCells(
+  item: { reportUrl: string; agentReportUrl: string },
+  agentLinks: boolean,
+): string {
   const report = safeUrl(item.reportUrl);
   const agent = safeUrl(item.agentReportUrl);
-  return `${report ? `[Open](${report})` : ''} | ${agent ? `[JSON](${agent})` : ''}`;
+  const cells = [report ? `[Open](${report})` : ''];
+  if (agentLinks) cells.push(agent ? `[JSON](${agent})` : '');
+  return cells.join(' | ');
+}
+
+/**
+ * The state without its links that open with no login. Anyone who reads the
+ * comment or the job summary can follow them, so a public repository gets
+ * them only when the workflow asks.
+ */
+export function withoutAgentLinks(state: FeatureTestState): FeatureTestState {
+  return {
+    ...state,
+    agentReportUrl: '',
+    checks: state.checks.map((check) => ({ ...check, agentReportUrl: '' })),
+    bugs: state.bugs.map((bug) => ({ ...bug, agentReportUrl: '' })),
+  };
 }
 
 /**
@@ -245,6 +265,7 @@ function line(text: string): string {
  */
 function escape(text: string): string {
   return text
+    .replace(/&/g, '&amp;')
     .replace(/\\/g, '\\\\')
     .replace(/[[\]()!]/g, (c) => `\\${c}`)
     .replace(/#/g, '#\u200b')

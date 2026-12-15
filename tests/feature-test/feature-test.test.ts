@@ -11,6 +11,7 @@ import {
   commandNotes,
   MAX_DESCRIPTION_CHARS,
   readPullRequest,
+  isPrivateRepository,
 } from '../../src/feature-test/brief';
 import { PullRequestComment } from '../../src/feature-test/comment';
 import {
@@ -25,6 +26,7 @@ import {
   isFinished,
   outcomeOf,
   resultMarkdown,
+  withoutAgentLinks,
 } from '../../src/feature-test/report';
 
 const BASE = 'https://api.test.local';
@@ -359,9 +361,9 @@ describe('the report', () => {
     expect(md).not.toContain('Lowercase search finds nothing');
     expect(md).not.toContain('Bugs');
     expect(md).toContain(
-      '| Result | Expectation | Platform link | JSON link |',
+      '| Result | Expectation | Platform link |\n| --- | --- | --- |\n',
     );
-    expect(md).toContain('| failed | Finds \\| "Drill" |  |  |');
+    expect(md).toContain('| failed | Finds \\| "Drill" |  |');
     expect(md).toContain('**Questions asked during testing**');
     // An open question is only listed: nothing says nobody answered it.
     expect(md).toContain('- Which account?\n- Old?');
@@ -369,6 +371,62 @@ describe('the report', () => {
     expect(md).toContain('- Old?\n  - Answer: Yes');
     expect(md).toContain('(https://platform.mobileboost.io/reports/ft1/e1)');
     expect(md).not.toContain('Coding agents');
+  });
+
+  it('takes a repository for private only when the event says so', () => {
+    const of = (event: object): boolean =>
+      isPrivateRepository({ GITHUB_EVENT_PATH: eventFile(event) });
+    expect(of({ repository: { private: true } })).toBe(true);
+    expect(of({ repository: { private: false } })).toBe(false);
+    expect(of({ repository: { private: 'true' } })).toBe(false);
+    expect(of({})).toBe(false);
+    expect(isPrivateRepository({})).toBe(false);
+  });
+
+  it('drops the JSON column and the agent line when the links are off', () => {
+    const md = resultMarkdown(
+      withoutAgentLinks(
+        state({
+          agentReportUrl: 'https://api.mobileboost.io/x/report.json?token=t',
+          checks: [
+            {
+              expectation: 'Finds "Drill"',
+              result: 'fail',
+              reportUrl:
+                'https://platform.mobileboost.io/reports/ft1/e1?check=1',
+              agentReportUrl:
+                'https://api.mobileboost.io/x/report.json?token=t&check=1',
+            },
+          ],
+        }),
+      ),
+      'failed',
+    );
+    expect(md).toContain(
+      '| Result | Expectation | Platform link |\n| --- | --- | --- |\n',
+    );
+    expect(md).toContain(
+      '| fail | Finds "Drill" | [Open](https://platform.mobileboost.io/reports/ft1/e1?check=1) |',
+    );
+    expect(md).not.toContain('token=');
+    expect(md).not.toContain('JSON');
+    expect(md).not.toContain('without a login');
+  });
+
+  it('does not let an entity through as a mention or a reference', () => {
+    const md = resultMarkdown(
+      state({
+        checks: [
+          {
+            expectation: '&commat;octocat &num;12',
+            result: 'pass',
+            ...NO_LINKS,
+          },
+        ],
+      }),
+      'passed',
+    );
+    expect(md).toContain('&amp;commat;octocat &amp;num;12');
   });
 
   it('links every check to the report, for a person and for an agent', () => {
@@ -557,7 +615,7 @@ describe('review fixes', () => {
     expect(md).toContain('\\[the fix\\]\\(https:\u200b//evil.example\\)');
     expect(md).not.toContain('![x]');
     expect(md).toContain(
-      '| pass \\| injected | Crash #\u200b Heading fixed in octo/repo#\u200b12 |  |  |',
+      '| pass \\| injected | Crash #\u200b Heading fixed in octo/repo#\u200b12 |  |',
     );
   });
 

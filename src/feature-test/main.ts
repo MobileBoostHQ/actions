@@ -3,7 +3,7 @@ import { createClient } from '../lib/client';
 import { InvalidInputError, MobileBoostError } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { parseBoolean, parseInteger, parseJsonObject } from '../lib/validate';
-import { buildBrief, readPullRequest } from './brief';
+import { buildBrief, isPrivateRepository, readPullRequest } from './brief';
 import { PullRequestComment } from './comment';
 import { waitFor } from './poll';
 import {
@@ -11,12 +11,29 @@ import {
   failOnOf,
   outcomeOf,
   resultMarkdown,
+  withoutAgentLinks,
   startedMarkdown,
 } from './report';
 
 // The API's bounds on how long the tester may test (feature_tests.py).
 const MIN_MINUTES = 5;
 const MAX_MINUTES = 45;
+
+/**
+ * Whether the comment may carry the report links that open without a login.
+ * `auto` gives them to a private repository only: on a public one everybody
+ * can read the comment, and so the report, the recording and the device log.
+ */
+function readAgentLinks(): boolean {
+  const input = core.getInput('agent-links').trim().toLowerCase() || 'auto';
+  if (input === 'true' || input === 'false') return input === 'true';
+  if (input !== 'auto') {
+    throw new InvalidInputError(
+      '`agent-links` must be `auto`, `true` or `false`.',
+    );
+  }
+  return isPrivateRepository();
+}
 
 async function run(): Promise<void> {
   let comment: PullRequestComment | undefined;
@@ -26,6 +43,8 @@ async function run(): Promise<void> {
     const apiKey = core.getInput('api-key', { required: true });
     core.setSecret(apiKey);
     const apiUrl = core.getInput('api-url') || 'https://api.mobileboost.io';
+
+    const agentLinks = readAgentLinks();
 
     const pr = readPullRequest();
     const brief = buildBrief(
@@ -149,12 +168,18 @@ async function run(): Promise<void> {
     core.setOutput('outcome', outcome);
     core.setOutput('report-url', state.reportUrl || started.reportUrl);
 
+    const shown = { ...state, reportUrl: state.reportUrl || started.reportUrl };
     const markdown = resultMarkdown(
-      { ...state, reportUrl: state.reportUrl || started.reportUrl },
+      agentLinks ? shown : withoutAgentLinks(shown),
       outcome,
     );
-    await core.summary.addRaw(markdown, true).write();
     await comment?.write(markdown);
+    try {
+      await core.summary.addRaw(markdown, true).write();
+    } catch (err) {
+      // No summary file, or one over the size limit: the result still stands.
+      logger.warning(`Could not write the job summary: ${String(err)}`);
+    }
 
     logger.info(`Feature test ${started.featureTestId}: ${outcome}`);
     if (failOn.includes(outcome)) {

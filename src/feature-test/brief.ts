@@ -45,6 +45,26 @@ export function readPullRequest(
   return context;
 }
 
+/**
+ * Whether the event says the repository is private. Anything else, a public
+ * repository or an event that does not say, counts as public.
+ */
+export function isPrivateRepository(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const path = env.GITHUB_EVENT_PATH;
+  if (!path || !fs.existsSync(path)) return false;
+  try {
+    const event = JSON.parse(fs.readFileSync(path, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    return asObject(event['repository'])?.['private'] === true;
+  } catch {
+    return false;
+  }
+}
+
 /** The command a comment starts a feature test with. */
 export const COMMAND = '/mobileboost test';
 

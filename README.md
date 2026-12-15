@@ -464,35 +464,52 @@ schedules a build metadata filter and set `metadata` on `upload-build`.
 
 ### Inputs
 
-| Input                           | Required | Default                   | Description                                                                                                           |
-| ------------------------------- | -------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `api-key`                       | yes      |                           | Full-access MobileBoost API key.                                                                                      |
-| `build-id`                      | no       | newest build              | The build to test, from `upload-build`.                                                                               |
-| `bundle-id` / `platform`        | no       |                           | Test the app installed on your organisation's device instead of a build.                                              |
-| `description`                   | no       | PR title and body         | What changed, where, and what should happen.                                                                          |
-| `title`, `test-plan`, `context` | no       |                           | Name, steps to cover, and anything else the tester should know (accounts, data). The PR link is added to the context. |
-| `minutes`                       | no       | `45`                      | How long the tester may test, 5 to 45.                                                                                |
-| `use-physical-device`           | no       | a phone when you have one | `false` for an emulator or simulator.                                                                                 |
-| `network-conditions`            | no       |                           | JSON, e.g. `{"offline": true}`. Emulators and simulators only.                                                        |
-| `tunnel-name`                   | no       |                           | A MobileBoost Local tunnel from `setup-local-tunnel`.                                                                 |
-| `github-token`                  | no       |                           | Comment the result on the PR. Needs `pull-requests: write`.                                                           |
-| `fail-on`                       | no       | `failed,error,incomplete` | Outcomes that fail the job. `blocked` and `inconclusive` only warn by default. `none` only reports.                   |
-| `async`                         | no       | `false`                   | Start the test without waiting.                                                                                       |
-| `timeout-minutes`               | no       | `90`                      | How long to wait; the test continues in MobileBoost after.                                                            |
+| Input                           | Required | Default                      | Description                                                                                                           |
+| ------------------------------- | -------- | ---------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `api-key`                       | yes      |                              | Full-access MobileBoost API key.                                                                                      |
+| `build-id`                      | no       | newest build                 | The build to test, from `upload-build`.                                                                               |
+| `bundle-id` / `platform`        | no       |                              | Test the app installed on your organisation's device instead of a build.                                              |
+| `description`                   | no       | PR title and body            | What changed, where, and what should happen.                                                                          |
+| `title`, `test-plan`, `context` | no       |                              | Name, steps to cover, and anything else the tester should know (data, flags, which account). No passwords: see below. |
+| `minutes`                       | no       | `45`                         | How long the tester may test, 5 to 45.                                                                                |
+| `use-physical-device`           | no       | a phone when you have one    | `false` for an emulator or simulator.                                                                                 |
+| `network-conditions`            | no       |                              | JSON, e.g. `{"offline": true}`. Emulators and simulators only.                                                        |
+| `tunnel-name`                   | no       |                              | A MobileBoost Local tunnel from `setup-local-tunnel`.                                                                 |
+| `github-token`                  | no       |                              | Comment the result on the PR. Needs `pull-requests: write`.                                                           |
+| `agent-links`                   | no       | `auto`                       | Link each check to the report as JSON, readable without a login. `auto`: private repositories only. See below.        |
+| `api-url`                       | no       | `https://api.mobileboost.io` | Override the API base URL.                                                                                            |
+| `fail-on`                       | no       | `failed,error,incomplete`    | Outcomes that fail the job. `blocked` and `inconclusive` only warn by default. `none` only reports.                   |
+| `async`                         | no       | `false`                      | Start the test without waiting.                                                                                       |
+| `timeout-minutes`               | no       | `90`                         | How long to wait; the test continues in MobileBoost after.                                                            |
 
 ### Outputs
 
 `feature-test-id`, `report-url`, `status`, `verdict` and `outcome` (the
 verdict, or `error`, `incomplete`, `cancelled` or `timeout`).
 
+### The comment and its links
+
+The comment (and the job summary) has the verdict, one table of the checks and
+the questions the tester asked. Each check has a **Platform link** that opens
+the report on that check, for people with a MobileBoost login.
+
+With `agent-links` on, each check also has a **JSON link** for coding agents.
+It opens **without a login** for 30 days: whoever can read the pull request
+can read the report, including the description and test plan, the recording,
+screenshots and the device log of the test. `auto` therefore adds these links
+in private repositories only. Set `agent-links: true` to add them in a public
+repository once you are fine with the report being public, or `false` to
+leave them out everywhere.
+
 ### Questions
 
 The tester may ask a question when the brief leaves something open. In CI
 nobody answers: it tests what does not depend on the answer and lists the open
 question in the report. To avoid that, describe the data and flags in the PR
-body, and give test accounts through `context` from a secret, or keep them as
-environment variables in MobileBoost. Not in the PR body: everyone who can
-read the repo reads it. The API (`POST /feature-tests/{id}/answers`) and the
+body, and keep test accounts as environment variables in MobileBoost: name
+the variable in `context`, and the tester types its value without seeing it.
+Do not put passwords or keys in the PR body or in `context`: everyone who can
+read the repo reads the PR, and the brief is part of the report. The API (`POST /feature-tests/{id}/answers`) and the
 Platform MCP can answer while the test runs.
 
 ---

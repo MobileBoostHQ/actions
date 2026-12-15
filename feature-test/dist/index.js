@@ -34288,6 +34288,7 @@ var __importStar = (this && this.__importStar) || (function () {
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.MAX_DESCRIPTION_CHARS = exports.COMMAND = void 0;
 exports.readPullRequest = readPullRequest;
+exports.isPrivateRepository = isPrivateRepository;
 exports.commandNotes = commandNotes;
 exports.buildBrief = buildBrief;
 exports.clip = clip;
@@ -34319,6 +34320,22 @@ function readPullRequest(env = process.env) {
     if (comment)
         context.comment = comment;
     return context;
+}
+/**
+ * Whether the event says the repository is private. Anything else, a public
+ * repository or an event that does not say, counts as public.
+ */
+function isPrivateRepository(env = process.env) {
+    const path = env.GITHUB_EVENT_PATH;
+    if (!path || !fs.existsSync(path))
+        return false;
+    try {
+        const event = JSON.parse(fs.readFileSync(path, 'utf8'));
+        return asObject(event['repository'])?.['private'] === true;
+    }
+    catch {
+        return false;
+    }
 }
 /** The command a comment starts a feature test with. */
 exports.COMMAND = '/mobileboost test';
@@ -34587,6 +34604,20 @@ const report_1 = __nccwpck_require__(9635);
 // The API's bounds on how long the tester may test (feature_tests.py).
 const MIN_MINUTES = 5;
 const MAX_MINUTES = 45;
+/**
+ * Whether the comment may carry the report links that open without a login.
+ * `auto` gives them to a private repository only: on a public one everybody
+ * can read the comment, and so the report, the recording and the device log.
+ */
+function readAgentLinks() {
+    const input = core.getInput('agent-links').trim().toLowerCase() || 'auto';
+    if (input === 'true' || input === 'false')
+        return input === 'true';
+    if (input !== 'auto') {
+        throw new errors_1.InvalidInputError('`agent-links` must be `auto`, `true` or `false`.');
+    }
+    return (0, brief_1.isPrivateRepository)();
+}
 async function run() {
     let comment;
     let reportUrl = '';
@@ -34595,6 +34626,7 @@ async function run() {
         const apiKey = core.getInput('api-key', { required: true });
         core.setSecret(apiKey);
         const apiUrl = core.getInput('api-url') || 'https://api.mobileboost.io';
+        const agentLinks = readAgentLinks();
         const pr = (0, brief_1.readPullRequest)();
         const brief = (0, brief_1.buildBrief)({
             description: core.getInput('description'),
@@ -34674,9 +34706,16 @@ async function run() {
         core.setOutput('verdict', state.verdict);
         core.setOutput('outcome', outcome);
         core.setOutput('report-url', state.reportUrl || started.reportUrl);
-        const markdown = (0, report_1.resultMarkdown)({ ...state, reportUrl: state.reportUrl || started.reportUrl }, outcome);
-        await core.summary.addRaw(markdown, true).write();
+        const shown = { ...state, reportUrl: state.reportUrl || started.reportUrl };
+        const markdown = (0, report_1.resultMarkdown)(agentLinks ? shown : (0, report_1.withoutAgentLinks)(shown), outcome);
         await comment?.write(markdown);
+        try {
+            await core.summary.addRaw(markdown, true).write();
+        }
+        catch (err) {
+            // No summary file, or one over the size limit: the result still stands.
+            logger_1.logger.warning(`Could not write the job summary: ${String(err)}`);
+        }
         logger_1.logger.info(`Feature test ${started.featureTestId}: ${outcome}`);
         if (failOn.includes(outcome)) {
             core.setFailed(`The feature test ended ${outcome}. Report: ${state.reportUrl || started.reportUrl}`);
@@ -34791,6 +34830,7 @@ exports.failOnOf = failOnOf;
 exports.startedMarkdown = startedMarkdown;
 exports.failedMarkdown = failedMarkdown;
 exports.resultMarkdown = resultMarkdown;
+exports.withoutAgentLinks = withoutAgentLinks;
 const errors_1 = __nccwpck_require__(7268);
 const format_1 = __nccwpck_require__(432);
 const validate_1 = __nccwpck_require__(2661);
@@ -34885,6 +34925,10 @@ function failedMarkdown(feature, reportUrl, message) {
  * are cut; the report has everything.
  */
 function resultMarkdown(state, outcome) {
+    // No JSON column when the links are off: see withoutAgentLinks.
+    const agentUrl = safeUrl(state.agentReportUrl);
+    const agentLinks = Boolean(agentUrl) ||
+        state.checks.some((check) => safeUrl(check.agentReportUrl));
     const lines = [
         exports.COMMENT_MARKER,
         `### MobileBoost feature test: ${line(state.feature) || state.featureTestId}`,
@@ -34909,12 +34953,12 @@ function resultMarkdown(state, outcome) {
     if (state.error)
         lines.push('', quote(state.error));
     if (state.checks.length) {
-        lines.push('', `**Checks (${state.checks.length})**`, '', `| Result | Expectation | ${LINK_COLUMNS} |`, '| --- | --- | --- | --- |');
+        lines.push('', `**Checks (${state.checks.length})**`, '', `| Result | Expectation | Platform link |${agentLinks ? ' JSON link |' : ''}`, `| --- | --- | --- |${agentLinks ? ' --- |' : ''}`);
         for (const check of state.checks.slice(0, 15)) {
-            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`);
+            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check, agentLinks)} |`);
         }
         if (state.checks.length > 15)
-            lines.push(`| ... | and ${state.checks.length - 15} more | | |`);
+            lines.push(`| ... | and ${state.checks.length - 15} more | |${agentLinks ? ' |' : ''}`);
     }
     if (state.questions.length) {
         lines.push('', '**Questions asked during testing**');
@@ -34927,7 +34971,6 @@ function resultMarkdown(state, outcome) {
             lines.push(`- and ${state.questions.length - 5} more`);
     }
     lines.push('', `[Open the full report](${state.reportUrl}) for screenshots and the recording.`);
-    const agentUrl = safeUrl(state.agentReportUrl);
     if (agentUrl) {
         lines.push('', `Coding agents: the [report as JSON](${agentUrl}) and the JSON links ` +
             'open without a login, for 30 days.');
@@ -34935,16 +34978,31 @@ function resultMarkdown(state, outcome) {
     return lines.join('\n');
 }
 /** The two link columns every bug and check row ends on. */
-const LINK_COLUMNS = 'Platform link | JSON link';
 /**
- * The two link cells of one check: the report in the web app, opened
- * on it, and the same place as JSON for a coding agent. A cell is empty when
- * the API sent no such link.
+ * The link cells of one check: the report in the web app, opened on it, and,
+ * when the comment has that column, the same place as JSON for a coding
+ * agent. A cell is empty when the API sent no such link.
  */
-function linkCells(item) {
+function linkCells(item, agentLinks) {
     const report = safeUrl(item.reportUrl);
     const agent = safeUrl(item.agentReportUrl);
-    return `${report ? `[Open](${report})` : ''} | ${agent ? `[JSON](${agent})` : ''}`;
+    const cells = [report ? `[Open](${report})` : ''];
+    if (agentLinks)
+        cells.push(agent ? `[JSON](${agent})` : '');
+    return cells.join(' | ');
+}
+/**
+ * The state without its links that open with no login. Anyone who reads the
+ * comment or the job summary can follow them, so a public repository gets
+ * them only when the workflow asks.
+ */
+function withoutAgentLinks(state) {
+    return {
+        ...state,
+        agentReportUrl: '',
+        checks: state.checks.map((check) => ({ ...check, agentReportUrl: '' })),
+        bugs: state.bugs.map((bug) => ({ ...bug, agentReportUrl: '' })),
+    };
 }
 /**
  * A link from the API, only when it is a plain http(s) URL that cannot end the
@@ -34986,6 +35044,7 @@ function line(text) {
  */
 function escape(text) {
     return text
+        .replace(/&/g, '&amp;')
         .replace(/\\/g, '\\\\')
         .replace(/[[\]()!]/g, (c) => `\\${c}`)
         .replace(/#/g, '#\u200b')

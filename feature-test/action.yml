@@ -36,9 +36,20 @@ inputs:
     required: false
   context:
     description: |
-      Anything else the tester should know: test accounts, data, feature
-      flags. The pull request link is added automatically.
+      Anything else the tester should know: data, feature flags, which
+      account to use. No passwords or keys: keep those as environment
+      variables in MobileBoost and name the variable here. The pull request
+      link is added automatically.
     required: false
+  agent-links:
+    description: |
+      Whether the comment and the job summary link each check to the report
+      as JSON, for coding agents. These links open without a login for 30
+      days: whoever can read the pull request can read the report, its
+      recording and the device log. `auto` (the default) adds them in a
+      private repository only; `true` and `false` decide for any repository.
+    required: false
+    default: 'auto'
   minutes:
     description: 'How long the tester may test, in minutes: 5 to 45. Defaults to 45.'
     required: false
