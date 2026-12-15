@@ -36,12 +36,16 @@ beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 afterAll(() => nock.enableNetConnect());
 
+/** A bug or check from an API that hands out no links. */
+const NO_LINKS = { reportUrl: '', agentReportUrl: '' };
+
 function state(partial: Partial<FeatureTestState>): FeatureTestState {
   return {
     featureTestId: 'ft1',
     status: 'testing',
     feature: 'Kit search',
     reportUrl: 'https://platform.mobileboost.io/reports/ft1/e1',
+    agentReportUrl: '',
     verdict: '',
     summary: '',
     device: '',
@@ -230,8 +234,15 @@ describe('the API calls', () => {
         status: 'completed',
         verdict: 'failed',
         summary: 'Search ignores case.',
+        agentReportUrl: 'https://api/feature-tests/ft1/report.md?token=t',
         checks: [
-          { expectation: 'Finds "Drill"', result: 'failed' },
+          {
+            expectation: 'Finds "Drill"',
+            result: 'failed',
+            reportUrl: 'https://app/reports/ft1/e1?check=1',
+            agentReportUrl:
+              'https://api/feature-tests/ft1/report.md?token=t&check=1',
+          },
           null,
           'junk',
         ],
@@ -240,13 +251,25 @@ describe('the API calls', () => {
       });
     const got = await createClient(KEY, BASE).getFeatureTest('ft1', 40);
     expect(got.verdict).toBe('failed');
+    expect(got.agentReportUrl).toBe(
+      'https://api/feature-tests/ft1/report.md?token=t',
+    );
     expect(got.checks).toEqual([
-      { expectation: 'Finds "Drill"', result: 'failed' },
+      {
+        expectation: 'Finds "Drill"',
+        result: 'failed',
+        reportUrl: 'https://app/reports/ft1/e1?check=1',
+        agentReportUrl:
+          'https://api/feature-tests/ft1/report.md?token=t&check=1',
+      },
     ]);
+    // An API from before the links: none, and the comment simply has none.
     expect(got.bugs[0]).toEqual({
       title: 'Lowercase search finds nothing',
       severity: 'major',
       scope: '',
+      reportUrl: '',
+      agentReportUrl: '',
     });
     expect(got.questions).toEqual([{ question: 'Which account?', answer: '' }]);
   });
@@ -303,7 +326,7 @@ describe('waiting and outcomes', () => {
 });
 
 describe('the report', () => {
-  it('shows the verdict, bugs, checks and unanswered questions with the link', () => {
+  it('shows the verdict, bugs, checks and questions with the link, and no summary', () => {
     const md = resultMarkdown(
       state({
         status: 'completed',
@@ -316,9 +339,12 @@ describe('the report', () => {
             title: 'Lowercase search finds nothing',
             severity: 'major',
             scope: 'feature',
+            ...NO_LINKS,
           },
         ],
-        checks: [{ expectation: 'Finds | "Drill"', result: 'failed' }],
+        checks: [
+          { expectation: 'Finds | "Drill"', result: 'failed', ...NO_LINKS },
+        ],
         questions: [
           { question: 'Which account?', answer: '' },
           { question: 'Old?', answer: 'Yes' },
@@ -328,12 +354,78 @@ describe('the report', () => {
     );
     expect(md.startsWith(COMMENT_MARKER)).toBe(true);
     expect(md).toContain('❌ **Failed** on Pixel 9 15 in 12m 34s');
-    expect(md).toContain('> Search ignores case.');
-    expect(md).toContain('- Lowercase search finds nothing _(major)_');
-    expect(md).toContain('| failed | Finds \\| "Drill" |');
-    expect(md).toContain('- Which account?');
-    expect(md).not.toContain('Old?');
+    expect(md).not.toContain('Search ignores case.');
+    expect(md).toContain('- Lowercase search finds nothing _(major)_\n');
+    expect(md).toContain('| Result | Expectation | Details |');
+    expect(md).toContain('| failed | Finds \\| "Drill" |  |');
+    expect(md).toContain('**Questions asked during testing**');
+    expect(md).toContain('- Which account?\n  - _Not answered_');
+    expect(md).toContain('- Old?\n  - Answer: Yes');
     expect(md).toContain('(https://platform.mobileboost.io/reports/ft1/e1)');
+    expect(md).not.toContain('Coding agents');
+  });
+
+  it('links every bug and check to the report, for a person and for an agent', () => {
+    const agent =
+      'https://api.mobileboost.io/feature-tests/ft1/report.md?token=t';
+    const md = resultMarkdown(
+      state({
+        status: 'completed',
+        verdict: 'failed',
+        agentReportUrl: agent,
+        bugs: [
+          {
+            title: 'Lowercase search finds nothing',
+            severity: 'major',
+            scope: 'feature',
+            reportUrl: 'https://platform.mobileboost.io/reports/ft1/e1?bug=1',
+            agentReportUrl: `${agent}&bug=1`,
+          },
+        ],
+        checks: [
+          {
+            expectation: 'Finds "Drill"',
+            result: 'fail',
+            reportUrl: 'https://platform.mobileboost.io/reports/ft1/e1?check=1',
+            agentReportUrl: `${agent}&check=1`,
+          },
+        ],
+      }),
+      'failed',
+    );
+    expect(md).toContain(
+      '- Lowercase search finds nothing _(major)_ - ' +
+        '[Open](https://platform.mobileboost.io/reports/ft1/e1?bug=1) · ' +
+        `[For agents](${agent}&bug=1)`,
+    );
+    expect(md).toContain(
+      '| fail | Finds "Drill" | ' +
+        '[Open](https://platform.mobileboost.io/reports/ft1/e1?check=1) · ' +
+        `[For agents](${agent}&check=1) |`,
+    );
+    expect(md).toContain(`the [report as Markdown](${agent})`);
+  });
+
+  it('drops a link that could break out of the comment', () => {
+    const md = resultMarkdown(
+      state({
+        status: 'completed',
+        verdict: 'failed',
+        agentReportUrl: 'javascript:alert(1)',
+        checks: [
+          {
+            expectation: 'x',
+            result: 'fail',
+            reportUrl: 'https://a.example/r) | [evil](https://evil.example',
+            agentReportUrl: 'https://a.example/ok',
+          },
+        ],
+      }),
+      'failed',
+    );
+    expect(md).toContain('| fail | x | [For agents](https://a.example/ok) |');
+    expect(md).not.toContain('evil');
+    expect(md).not.toContain('javascript:');
   });
 
   it('keeps what the tester wrote from mentioning people or opening HTML', () => {
@@ -341,7 +433,7 @@ describe('the report', () => {
       state({
         status: 'completed',
         verdict: 'passed',
-        summary: 'Ping @octocat <img src=x>',
+        questions: [{ question: 'Ping @octocat <img src=x>', answer: '' }],
       }),
       'passed',
     );
@@ -434,16 +526,22 @@ describe('review fixes', () => {
       state({
         status: 'completed',
         verdict: 'failed',
-        summary:
-          'See [the fix](https://evil.example) and ![x](https://evil.example/p.png)',
+        questions: [
+          {
+            question:
+              'See [the fix](https://evil.example) and ![x](https://evil.example/p.png)',
+            answer: '',
+          },
+        ],
         bugs: [
           {
             title: 'Crash\n# Heading\nfixed in octo/repo#12',
             severity: 'major',
             scope: '',
+            ...NO_LINKS,
           },
         ],
-        checks: [{ expectation: 'x', result: 'pass | injected' }],
+        checks: [{ expectation: 'x', result: 'pass | injected', ...NO_LINKS }],
       }),
       'failed',
     );
@@ -453,7 +551,7 @@ describe('review fixes', () => {
     expect(md).toContain(
       '- Crash #\u200b Heading fixed in octo/repo#\u200b12 _(major)_',
     );
-    expect(md).toContain('| pass \\| injected | x |');
+    expect(md).toContain('| pass \\| injected | x |  |');
   });
 
   it('says on the PR when the action stopped before the result', () => {
@@ -659,9 +757,14 @@ describe('second review fixes', () => {
       state({
         status: 'completed',
         verdict: 'failed',
-        summary:
-          'See https://evil.example/x and www.evil.example, GH-12, ' +
-          '_https://evil.example/y 1www.evil.example and octo/repo#7.',
+        questions: [
+          {
+            question:
+              'See https://evil.example/x and www.evil.example, GH-12, ' +
+              '_https://evil.example/y 1www.evil.example and octo/repo#7.',
+            answer: '',
+          },
+        ],
       }),
       'failed',
     );

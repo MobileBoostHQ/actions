@@ -34877,9 +34877,11 @@ function failedMarkdown(feature, reportUrl, message) {
     ].join('\n');
 }
 /**
- * The result, for the PR comment and the job summary: verdict, the tester's
- * summary, bugs, checks and questions, and the report link. Long lists are cut;
- * the report has everything.
+ * The result, for the PR comment and the job summary: verdict, bugs, the table
+ * of checks and the questions the tester asked. Every bug and check links to
+ * its place in the report, once for a person (the web app) and once for a
+ * coding agent (Markdown, no login). The tester's own summary stays in the
+ * report. Long lists are cut; the report has everything.
  */
 function resultMarkdown(state, outcome) {
     const lines = [
@@ -34903,35 +34905,62 @@ function resultMarkdown(state, outcome) {
             'or not_run say nothing about the feature. Raise `minutes` or narrow ' +
             'the description to cover them.');
     }
-    if (state.summary)
-        lines.push('', quote(state.summary));
     if (state.error)
         lines.push('', quote(state.error));
     if (state.bugs.length) {
         lines.push('', `**Bugs (${state.bugs.length})**`);
         for (const bug of state.bugs.slice(0, 10)) {
             const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
-            lines.push(`- ${line(bug.title)}${severity}`);
+            const links = linksOf(bug);
+            lines.push(`- ${line(bug.title)}${severity}${links ? ` - ${links}` : ''}`);
         }
         if (state.bugs.length > 10)
             lines.push(`- and ${state.bugs.length - 10} more`);
     }
     if (state.checks.length) {
-        lines.push('', `**Checks (${state.checks.length})**`, '', '| Result | Expectation |', '| --- | --- |');
+        lines.push('', `**Checks (${state.checks.length})**`, '', '| Result | Expectation | Details |', '| --- | --- | --- |');
         for (const check of state.checks.slice(0, 15)) {
-            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} |`);
+            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linksOf(check)} |`);
         }
         if (state.checks.length > 15)
-            lines.push(`| ... | and ${state.checks.length - 15} more |`);
+            lines.push(`| ... | and ${state.checks.length - 15} more | |`);
     }
-    const open = state.questions.filter((q) => !q.answer);
-    if (open.length) {
-        lines.push('', '**Questions nobody answered**');
-        for (const q of open.slice(0, 5))
-            lines.push(`- ${line(q.question)}`);
+    if (state.questions.length) {
+        lines.push('', '**Questions asked during testing**');
+        for (const q of state.questions.slice(0, 5)) {
+            lines.push(`- ${line(q.question)}`, q.answer ? `  - Answer: ${line(q.answer)}` : '  - _Not answered_');
+        }
+        if (state.questions.length > 5)
+            lines.push(`- and ${state.questions.length - 5} more`);
     }
     lines.push('', `[Open the full report](${state.reportUrl}) for screenshots and the recording.`);
+    const agentUrl = safeUrl(state.agentReportUrl);
+    if (agentUrl) {
+        lines.push('', `Coding agents: the [report as Markdown](${agentUrl}) and the "For agents" ` +
+            'links open without a login, for 30 days.');
+    }
     return lines.join('\n');
+}
+/**
+ * The two links of one bug or check: the report in the web app, and the same
+ * place as Markdown for a coding agent. Empty when the API sent neither.
+ */
+function linksOf(item) {
+    const report = safeUrl(item.reportUrl);
+    const agent = safeUrl(item.agentReportUrl);
+    return [
+        report ? `[Open](${report})` : '',
+        agent ? `[For agents](${agent})` : '',
+    ]
+        .filter(Boolean)
+        .join(' · ');
+}
+/**
+ * A link from the API, only when it is a plain http(s) URL that cannot end the
+ * Markdown link, or the table cell, it is written into.
+ */
+function safeUrl(url) {
+    return /^https?:\/\/[^\s()<>|\\]+$/.test(url) ? url : '';
 }
 function label(outcome) {
     if (outcome === 'timeout')
@@ -35426,6 +35455,7 @@ function normalizeFeatureTest(json) {
         status: asString(json['status']) || 'unknown',
         feature: asString(json['feature']),
         reportUrl: asString(json['reportUrl']),
+        agentReportUrl: asString(json['agentReportUrl']),
         verdict: asString(json['verdict']),
         summary: asString(json['summary']),
         device: asString(json['device']),
@@ -35434,11 +35464,15 @@ function normalizeFeatureTest(json) {
         checks: list(json['checks']).map((c) => ({
             expectation: asString(c['expectation']),
             result: asString(c['result']),
+            reportUrl: asString(c['reportUrl']),
+            agentReportUrl: asString(c['agentReportUrl']),
         })),
         bugs: list(json['bugs']).map((b) => ({
             title: asString(b['title']),
             severity: asString(b['severity']),
             scope: asString(b['scope']),
+            reportUrl: asString(b['reportUrl']),
+            agentReportUrl: asString(b['agentReportUrl']),
         })),
         questions: questionsOf(json),
         timeLimitMinutes: timeLimitOf(json['timeLimit']),

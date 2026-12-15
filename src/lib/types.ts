@@ -102,6 +102,14 @@ export interface RunStatus {
 }
 
 /** A feature test as GET /feature-tests/{id} answers it, normalized. */
+/** Where one check or bug is in the report; empty when the API gave no link. */
+export interface ItemLinks {
+  /** The report in the web app, opened on it. */
+  reportUrl: string;
+  /** The same for a reader with no login (see `agentReportUrl`). */
+  agentReportUrl: string;
+}
+
 export interface FeatureTestState {
   featureTestId: string;
   /**
@@ -112,6 +120,12 @@ export interface FeatureTestState {
   /** Short name of the feature tested. */
   feature: string;
   reportUrl: string;
+  /**
+   * The same report as Markdown, opened by a token in the URL instead of a
+   * login: what a coding agent reading the pull request can follow. Empty
+   * when the API does not hand one out.
+   */
+  agentReportUrl: string;
   /** passed, failed, blocked or inconclusive once `status` is completed; else empty. */
   verdict: string;
   /** The tester's 2-4 sentence account. */
@@ -120,8 +134,8 @@ export interface FeatureTestState {
   elapsedSeconds: number;
   /** Why it ended without a verdict (status error or incomplete). */
   error: string;
-  checks: { expectation: string; result: string }[];
-  bugs: { title: string; severity: string; scope: string }[];
+  checks: ({ expectation: string; result: string } & ItemLinks)[];
+  bugs: ({ title: string; severity: string; scope: string } & ItemLinks)[];
   /** Questions the tester asked, with the answer when one came. */
   questions: { question: string; answer: string }[];
   /**
