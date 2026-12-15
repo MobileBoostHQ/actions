@@ -37,7 +37,7 @@ afterEach(() => nock.cleanAll());
 afterAll(() => nock.enableNetConnect());
 
 /** A bug or check from an API that hands out no links. */
-const NO_LINKS = { reportUrl: '', agentReportUrl: '' };
+const NO_LINKS = { reportUrl: '', agentReportUrl: '', check: 0, shot: 0 };
 
 function state(partial: Partial<FeatureTestState>): FeatureTestState {
   return {
@@ -258,6 +258,7 @@ describe('the API calls', () => {
       {
         expectation: 'Finds "Drill"',
         result: 'failed',
+        shot: 0,
         reportUrl: 'https://app/reports/ft1/e1?check=1',
         agentReportUrl:
           'https://api/feature-tests/ft1/report.md?token=t&check=1',
@@ -268,6 +269,8 @@ describe('the API calls', () => {
       title: 'Lowercase search finds nothing',
       severity: 'major',
       scope: '',
+      check: 0,
+      shot: 0,
       reportUrl: '',
       agentReportUrl: '',
     });
@@ -355,12 +358,18 @@ describe('the report', () => {
     expect(md.startsWith(COMMENT_MARKER)).toBe(true);
     expect(md).toContain('❌ **Failed** on Pixel 9 15 in 12m 34s');
     expect(md).not.toContain('Search ignores case.');
-    expect(md).toContain('| Severity | Bug | Platform link | JSON link |');
-    expect(md).toContain('| major | Lowercase search finds nothing |  |  |');
+    expect(md).toContain('**Bugs derived from failed checks (1)**');
     expect(md).toContain(
-      '| Result | Expectation | Platform link | JSON link |',
+      '| | Bug and its failed checks | Platform link | JSON link |',
     );
-    expect(md).toContain('| failed | Finds \\| "Drill" |  |  |');
+    expect(md).toContain(
+      '| **Bug** | **Lowercase search finds nothing** _(major)_ |  |  |',
+    );
+    // The bug names no check, so the failed one is listed after the bugs.
+    expect(md).toContain(
+      '| | **Failed checks with no bug named** | | |\n' +
+        '| failed | Finds \\| "Drill" |  |  |',
+    );
     expect(md).toContain('**Questions asked during testing**');
     // An open question is only listed: nothing says nobody answered it.
     expect(md).toContain('- Which account?\n- Old?');
@@ -383,6 +392,8 @@ describe('the report', () => {
             title: 'Lowercase search finds nothing',
             severity: 'major',
             scope: 'feature',
+            check: 1,
+            shot: 0,
             reportUrl: 'https://platform.mobileboost.io/reports/ft1/e1?bug=1',
             agentReportUrl: `${agent}&bug=1`,
           },
@@ -391,6 +402,7 @@ describe('the report', () => {
           {
             expectation: 'Finds "Drill"',
             result: 'fail',
+            shot: 0,
             reportUrl: 'https://platform.mobileboost.io/reports/ft1/e1?check=1',
             agentReportUrl: `${agent}&check=1`,
           },
@@ -399,16 +411,82 @@ describe('the report', () => {
       'failed',
     );
     expect(md).toContain(
-      '| major | Lowercase search finds nothing | ' +
+      '| **Bug** | **Lowercase search finds nothing** _(major)_ | ' +
         '[Open](https://platform.mobileboost.io/reports/ft1/e1?bug=1) | ' +
-        `[JSON](${agent}&bug=1) |`,
-    );
-    expect(md).toContain(
-      '| fail | Finds "Drill" | ' +
+        `[JSON](${agent}&bug=1) |\n` +
+        '| fail | Finds "Drill" | ' +
         '[Open](https://platform.mobileboost.io/reports/ft1/e1?check=1) | ' +
         `[JSON](${agent}&check=1) |`,
     );
     expect(md).toContain(`the [report as JSON](${agent})`);
+  });
+
+  it('lists each bug with its failed checks, then blocked, then passed', () => {
+    const check = (
+      expectation: string,
+      result: string,
+      shot = 0,
+    ): FeatureTestState['checks'][number] => ({
+      expectation,
+      result,
+      ...NO_LINKS,
+      shot,
+    });
+    const bug = (
+      title: string,
+      severity: string,
+      where: object,
+    ): FeatureTestState['bugs'][number] => ({
+      title,
+      severity,
+      scope: 'feature',
+      ...NO_LINKS,
+      ...where,
+    });
+    const md = resultMarkdown(
+      state({
+        status: 'completed',
+        verdict: 'failed',
+        bugs: [
+          bug('Named', 'major', { check: 2 }),
+          bug('By shot', '', { shot: 7 }),
+          bug('Outside', 'minor', { scope: 'outside' }),
+        ],
+        checks: [
+          check('opens', 'pass'),
+          check('saves', 'fail'),
+          check('rotates', 'blocked'),
+          check('syncs', 'fail', 7),
+          check('exports', 'fail'),
+          check('prints', 'not_run'),
+        ],
+      }),
+      'failed',
+    );
+    const rows = md
+      .split('\n')
+      .filter((row) => row.startsWith('|') || row.startsWith('**'));
+    expect(rows).toEqual([
+      '**Bugs derived from failed checks (3)**',
+      '| | Bug and its failed checks | Platform link | JSON link |',
+      '| --- | --- | --- | --- |',
+      '| **Bug** | **Named** _(major)_ |  |  |',
+      '| fail | saves |  |  |',
+      '| **Bug** | **By shot** |  |  |',
+      '| fail | syncs |  |  |',
+      '| **Bug** | **Outside** _(minor)_ |  |  |',
+      '| | **Failed checks with no bug named** | | |',
+      '| fail | exports |  |  |',
+      '**Blocked checks (2)**',
+      '| Result | Expectation | Platform link | JSON link |',
+      '| --- | --- | --- | --- |',
+      '| blocked | rotates |  |  |',
+      '| not_run | prints |  |  |',
+      '**Passed checks (1)**',
+      '| Result | Expectation | Platform link | JSON link |',
+      '| --- | --- | --- | --- |',
+      '| pass | opens |  |  |',
+    ]);
   });
 
   it('drops a link that could break out of the comment', () => {
@@ -421,6 +499,7 @@ describe('the report', () => {
           {
             expectation: 'x',
             result: 'fail',
+            shot: 0,
             reportUrl: 'https://a.example/r) | [evil](https://evil.example',
             agentReportUrl: 'https://a.example/ok',
           },
@@ -554,7 +633,7 @@ describe('review fixes', () => {
     expect(md).toContain('\\[the fix\\]\\(https:\u200b//evil.example\\)');
     expect(md).not.toContain('![x]');
     expect(md).toContain(
-      '| major | Crash #\u200b Heading fixed in octo/repo#\u200b12 |  |  |',
+      '| **Bug** | **Crash #\u200b Heading fixed in octo/repo#\u200b12** _(major)_ |  |  |',
     );
     expect(md).toContain('| pass \\| injected | x |  |  |');
   });

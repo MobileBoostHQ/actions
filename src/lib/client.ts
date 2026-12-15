@@ -604,6 +604,7 @@ function normalizeFeatureTest(json: Record<string, unknown>): FeatureTestState {
     checks: list(json['checks']).map((c) => ({
       expectation: asString(c['expectation']),
       result: asString(c['result']),
+      shot: asNumber(c['shot']),
       reportUrl: asString(c['reportUrl']),
       agentReportUrl: asString(c['agentReportUrl']),
     })),
@@ -611,6 +612,8 @@ function normalizeFeatureTest(json: Record<string, unknown>): FeatureTestState {
       title: asString(b['title']),
       severity: asString(b['severity']),
       scope: asString(b['scope']),
+      check: asNumber(b['check']),
+      shot: asNumber(b['shot']),
       reportUrl: asString(b['reportUrl']),
       agentReportUrl: asString(b['agentReportUrl']),
     })),

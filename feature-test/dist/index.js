@@ -34877,8 +34877,9 @@ function failedMarkdown(feature, reportUrl, message) {
     ].join('\n');
 }
 /**
- * The result, for the PR comment and the job summary: verdict, bugs, the table
- * of checks and the questions the tester asked. Every bug and check links to
+ * The result, for the PR comment and the job summary: verdict, the bugs each
+ * with the failed checks it explains, the blocked checks, the passed checks,
+ * and the questions the tester asked. Every bug and check links to
  * its place in the report, once for a person (the web app) and once for a
  * coding agent (JSON, no login). The tester's own summary stays in the
  * report. Long lists are cut; the report has everything.
@@ -34907,22 +34908,22 @@ function resultMarkdown(state, outcome) {
     }
     if (state.error)
         lines.push('', quote(state.error));
-    if (state.bugs.length) {
-        lines.push('', `**Bugs (${state.bugs.length})**`, '', `| Severity | Bug | ${LINK_COLUMNS} |`, '| --- | --- | --- | --- |');
-        for (const bug of state.bugs.slice(0, 10)) {
-            lines.push(`| ${cell(bug.severity || '-')} | ${cell(bug.title)} | ${linkCells(bug)} |`);
+    const { byBug, unexplained, blocked, passed } = sortChecks(state);
+    if (state.bugs.length || unexplained.length) {
+        lines.push('', `**Bugs derived from failed checks (${state.bugs.length})**`, '', `| | Bug and its failed checks | ${LINK_COLUMNS} |`, '| --- | --- | --- | --- |');
+        state.bugs.slice(0, MAX_BUGS).forEach((bug, index) => {
+            const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
+            lines.push(`| **Bug** | **${cell(bug.title)}**${severity} | ${linkCells(bug)} |`, ...(byBug[index] ?? []).map(checkRow));
+        });
+        if (state.bugs.length > MAX_BUGS)
+            lines.push(`| ... | and ${state.bugs.length - MAX_BUGS} more | | |`);
+        if (unexplained.length) {
+            // A failed check the tester tied to no bug still belongs with the failures.
+            lines.push('| | **Failed checks with no bug named** | | |', ...unexplained.map(checkRow));
         }
-        if (state.bugs.length > 10)
-            lines.push(`| ... | and ${state.bugs.length - 10} more | | |`);
     }
-    if (state.checks.length) {
-        lines.push('', `**Checks (${state.checks.length})**`, '', `| Result | Expectation | ${LINK_COLUMNS} |`, '| --- | --- | --- | --- |');
-        for (const check of state.checks.slice(0, 15)) {
-            lines.push(`| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`);
-        }
-        if (state.checks.length > 15)
-            lines.push(`| ... | and ${state.checks.length - 15} more | | |`);
-    }
+    lines.push(...checkTable('Blocked checks', blocked));
+    lines.push(...checkTable('Passed checks', passed));
     if (state.questions.length) {
         lines.push('', '**Questions asked during testing**');
         for (const q of state.questions.slice(0, 5)) {
@@ -34940,6 +34941,53 @@ function resultMarkdown(state, outcome) {
             'open without a login, for 30 days.');
     }
     return lines.join('\n');
+}
+const MAX_BUGS = 10;
+const MAX_CHECKS = 15;
+/**
+ * The checks, by where the comment lists them. A failed check goes under the
+ * bug that explains it: the bug that names it, else a bug citing the same
+ * screenshot. One no bug explains is listed after the bugs. The rest are
+ * passed, or blocked: anything else without a result for the feature
+ * (blocked, aborted, not_run).
+ */
+function sortChecks(state) {
+    const byBug = state.bugs.map(() => []);
+    const unexplained = [];
+    const blocked = [];
+    const passed = [];
+    state.checks.forEach((check, index) => {
+        const result = check.result.toLowerCase();
+        if (result.startsWith('pass'))
+            return passed.push(check);
+        if (!result.startsWith('fail'))
+            return blocked.push(check);
+        let owner = state.bugs.findIndex((bug) => bug.check === index + 1);
+        if (owner === -1 && check.shot > 0) {
+            owner = state.bugs.findIndex((bug) => bug.check === 0 && bug.shot === check.shot);
+        }
+        return (byBug[owner] ?? unexplained).push(check);
+    });
+    return { byBug, unexplained, blocked, passed };
+}
+function checkRow(check) {
+    return `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`;
+}
+/** One section of checks as a table; nothing when it has none. */
+function checkTable(title, checks) {
+    if (!checks.length)
+        return [];
+    const lines = [
+        '',
+        `**${title} (${checks.length})**`,
+        '',
+        `| Result | Expectation | ${LINK_COLUMNS} |`,
+        '| --- | --- | --- | --- |',
+        ...checks.slice(0, MAX_CHECKS).map(checkRow),
+    ];
+    if (checks.length > MAX_CHECKS)
+        lines.push(`| ... | and ${checks.length - MAX_CHECKS} more | | |`);
+    return lines;
 }
 /** The two link columns every bug and check row ends on. */
 const LINK_COLUMNS = 'Platform link | JSON link';
@@ -35462,6 +35510,7 @@ function normalizeFeatureTest(json) {
         checks: list(json['checks']).map((c) => ({
             expectation: asString(c['expectation']),
             result: asString(c['result']),
+            shot: asNumber(c['shot']),
             reportUrl: asString(c['reportUrl']),
             agentReportUrl: asString(c['agentReportUrl']),
         })),
@@ -35469,6 +35518,8 @@ function normalizeFeatureTest(json) {
             title: asString(b['title']),
             severity: asString(b['severity']),
             scope: asString(b['scope']),
+            check: asNumber(b['check']),
+            shot: asNumber(b['shot']),
             reportUrl: asString(b['reportUrl']),
             agentReportUrl: asString(b['agentReportUrl']),
         })),
