@@ -42126,6 +42126,7 @@ function normalizeFeatureTest(json) {
         status: asString(json['status']) || 'unknown',
         feature: asString(json['feature']),
         reportUrl: asString(json['reportUrl']),
+        agentReportUrl: asString(json['agentReportUrl']),
         verdict: asString(json['verdict']),
         summary: asString(json['summary']),
         device: asString(json['device']),
@@ -42134,11 +42135,15 @@ function normalizeFeatureTest(json) {
         checks: list(json['checks']).map((c) => ({
             expectation: asString(c['expectation']),
             result: asString(c['result']),
+            reportUrl: asString(c['reportUrl']),
+            agentReportUrl: asString(c['agentReportUrl']),
         })),
         bugs: list(json['bugs']).map((b) => ({
             title: asString(b['title']),
             severity: asString(b['severity']),
             scope: asString(b['scope']),
+            reportUrl: asString(b['reportUrl']),
+            agentReportUrl: asString(b['agentReportUrl']),
         })),
         questions: questionsOf(json),
         timeLimitMinutes: timeLimitOf(json['timeLimit']),
