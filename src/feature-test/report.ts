@@ -106,7 +106,7 @@ export function failedMarkdown(
  * The result, for the PR comment and the job summary: verdict, bugs, the table
  * of checks and the questions the tester asked. Every bug and check links to
  * its place in the report, once for a person (the web app) and once for a
- * coding agent (Markdown, no login). The tester's own summary stays in the
+ * coding agent (JSON, no login). The tester's own summary stays in the
  * report. Long lists are cut; the report has everything.
  */
 export function resultMarkdown(
@@ -144,40 +144,42 @@ export function resultMarkdown(
   if (state.error) lines.push('', quote(state.error));
 
   if (state.bugs.length) {
-    lines.push('', `**Bugs (${state.bugs.length})**`);
+    lines.push(
+      '',
+      `**Bugs (${state.bugs.length})**`,
+      '',
+      `| Severity | Bug | ${LINK_COLUMNS} |`,
+      '| --- | --- | --- | --- |',
+    );
     for (const bug of state.bugs.slice(0, 10)) {
-      const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
-      const links = linksOf(bug);
       lines.push(
-        `- ${line(bug.title)}${severity}${links ? ` - ${links}` : ''}`,
+        `| ${cell(bug.severity || '-')} | ${cell(bug.title)} | ${linkCells(bug)} |`,
       );
     }
     if (state.bugs.length > 10)
-      lines.push(`- and ${state.bugs.length - 10} more`);
+      lines.push(`| ... | and ${state.bugs.length - 10} more | | |`);
   }
   if (state.checks.length) {
     lines.push(
       '',
       `**Checks (${state.checks.length})**`,
       '',
-      '| Result | Expectation | Details |',
-      '| --- | --- | --- |',
+      `| Result | Expectation | ${LINK_COLUMNS} |`,
+      '| --- | --- | --- | --- |',
     );
     for (const check of state.checks.slice(0, 15)) {
       lines.push(
-        `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linksOf(check)} |`,
+        `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`,
       );
     }
     if (state.checks.length > 15)
-      lines.push(`| ... | and ${state.checks.length - 15} more | |`);
+      lines.push(`| ... | and ${state.checks.length - 15} more | | |`);
   }
   if (state.questions.length) {
     lines.push('', '**Questions asked during testing**');
     for (const q of state.questions.slice(0, 5)) {
-      lines.push(
-        `- ${line(q.question)}`,
-        q.answer ? `  - Answer: ${line(q.answer)}` : '  - _Not answered_',
-      );
+      lines.push(`- ${line(q.question)}`);
+      if (q.answer) lines.push(`  - Answer: ${line(q.answer)}`);
     }
     if (state.questions.length > 5)
       lines.push(`- and ${state.questions.length - 5} more`);
@@ -190,26 +192,28 @@ export function resultMarkdown(
   if (agentUrl) {
     lines.push(
       '',
-      `Coding agents: the [report as Markdown](${agentUrl}) and the "For agents" ` +
-        'links open without a login, for 30 days.',
+      `Coding agents: the [report as JSON](${agentUrl}) and the JSON links ` +
+        'open without a login, for 30 days.',
     );
   }
   return lines.join('\n');
 }
 
+/** The two link columns every bug and check row ends on. */
+const LINK_COLUMNS = 'Platform link | JSON link';
+
 /**
- * The two links of one bug or check: the report in the web app, and the same
- * place as Markdown for a coding agent. Empty when the API sent neither.
+ * The two link cells of one bug or check: the report in the web app, opened
+ * on it, and the same place as JSON for a coding agent. A cell is empty when
+ * the API sent no such link.
  */
-function linksOf(item: { reportUrl: string; agentReportUrl: string }): string {
+function linkCells(item: {
+  reportUrl: string;
+  agentReportUrl: string;
+}): string {
   const report = safeUrl(item.reportUrl);
   const agent = safeUrl(item.agentReportUrl);
-  return [
-    report ? `[Open](${report})` : '',
-    agent ? `[For agents](${agent})` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  return `${report ? `[Open](${report})` : ''} | ${agent ? `[JSON](${agent})` : ''}`;
 }
 
 /**

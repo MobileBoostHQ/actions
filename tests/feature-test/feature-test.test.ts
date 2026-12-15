@@ -355,11 +355,16 @@ describe('the report', () => {
     expect(md.startsWith(COMMENT_MARKER)).toBe(true);
     expect(md).toContain('❌ **Failed** on Pixel 9 15 in 12m 34s');
     expect(md).not.toContain('Search ignores case.');
-    expect(md).toContain('- Lowercase search finds nothing _(major)_\n');
-    expect(md).toContain('| Result | Expectation | Details |');
-    expect(md).toContain('| failed | Finds \\| "Drill" |  |');
+    expect(md).toContain('| Severity | Bug | Platform link | JSON link |');
+    expect(md).toContain('| major | Lowercase search finds nothing |  |  |');
+    expect(md).toContain(
+      '| Result | Expectation | Platform link | JSON link |',
+    );
+    expect(md).toContain('| failed | Finds \\| "Drill" |  |  |');
     expect(md).toContain('**Questions asked during testing**');
-    expect(md).toContain('- Which account?\n  - _Not answered_');
+    // An open question is only listed: nothing says nobody answered it.
+    expect(md).toContain('- Which account?\n- Old?');
+    expect(md).not.toContain('Not answered');
     expect(md).toContain('- Old?\n  - Answer: Yes');
     expect(md).toContain('(https://platform.mobileboost.io/reports/ft1/e1)');
     expect(md).not.toContain('Coding agents');
@@ -367,7 +372,7 @@ describe('the report', () => {
 
   it('links every bug and check to the report, for a person and for an agent', () => {
     const agent =
-      'https://api.mobileboost.io/feature-tests/ft1/report.md?token=t';
+      'https://api.mobileboost.io/feature-tests/ft1/report.json?token=t';
     const md = resultMarkdown(
       state({
         status: 'completed',
@@ -394,16 +399,16 @@ describe('the report', () => {
       'failed',
     );
     expect(md).toContain(
-      '- Lowercase search finds nothing _(major)_ - ' +
-        '[Open](https://platform.mobileboost.io/reports/ft1/e1?bug=1) · ' +
-        `[For agents](${agent}&bug=1)`,
+      '| major | Lowercase search finds nothing | ' +
+        '[Open](https://platform.mobileboost.io/reports/ft1/e1?bug=1) | ' +
+        `[JSON](${agent}&bug=1) |`,
     );
     expect(md).toContain(
       '| fail | Finds "Drill" | ' +
-        '[Open](https://platform.mobileboost.io/reports/ft1/e1?check=1) · ' +
-        `[For agents](${agent}&check=1) |`,
+        '[Open](https://platform.mobileboost.io/reports/ft1/e1?check=1) | ' +
+        `[JSON](${agent}&check=1) |`,
     );
-    expect(md).toContain(`the [report as Markdown](${agent})`);
+    expect(md).toContain(`the [report as JSON](${agent})`);
   });
 
   it('drops a link that could break out of the comment', () => {
@@ -423,7 +428,7 @@ describe('the report', () => {
       }),
       'failed',
     );
-    expect(md).toContain('| fail | x | [For agents](https://a.example/ok) |');
+    expect(md).toContain('| fail | x |  | [JSON](https://a.example/ok) |');
     expect(md).not.toContain('evil');
     expect(md).not.toContain('javascript:');
   });
@@ -549,9 +554,9 @@ describe('review fixes', () => {
     expect(md).toContain('\\[the fix\\]\\(https:\u200b//evil.example\\)');
     expect(md).not.toContain('![x]');
     expect(md).toContain(
-      '- Crash #\u200b Heading fixed in octo/repo#\u200b12 _(major)_',
+      '| major | Crash #\u200b Heading fixed in octo/repo#\u200b12 |  |  |',
     );
-    expect(md).toContain('| pass \\| injected | x |  |');
+    expect(md).toContain('| pass \\| injected | x |  |  |');
   });
 
   it('says on the PR when the action stopped before the result', () => {

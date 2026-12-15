@@ -121,7 +121,7 @@ export interface FeatureTestState {
   feature: string;
   reportUrl: string;
   /**
-   * The same report as Markdown, opened by a token in the URL instead of a
+   * The same report as JSON, opened by a token in the URL instead of a
    * login: what a coding agent reading the pull request can follow. Empty
    * when the API does not hand one out.
    */
