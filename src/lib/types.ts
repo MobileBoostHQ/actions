@@ -134,21 +134,8 @@ export interface FeatureTestState {
   elapsedSeconds: number;
   /** Why it ended without a verdict (status error or incomplete). */
   error: string;
-  checks: ({
-    expectation: string;
-    result: string;
-    /** The screenshot it cites, by number; 0 when none. */
-    shot: number;
-  } & ItemLinks)[];
-  bugs: ({
-    title: string;
-    severity: string;
-    scope: string;
-    /** The check it explains, numbered from 1 as `checks` lists them; 0 when none. */
-    check: number;
-    /** The screenshot it cites, by number; 0 when none. */
-    shot: number;
-  } & ItemLinks)[];
+  checks: ({ expectation: string; result: string } & ItemLinks)[];
+  bugs: ({ title: string; severity: string; scope: string } & ItemLinks)[];
   /** Questions the tester asked, with the answer when one came. */
   questions: { question: string; answer: string }[];
   /**

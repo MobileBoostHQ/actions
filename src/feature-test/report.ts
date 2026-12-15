@@ -103,12 +103,12 @@ export function failedMarkdown(
 }
 
 /**
- * The result, for the PR comment and the job summary: verdict, the bugs each
- * with the failed checks it explains, the blocked checks, the passed checks,
- * and the questions the tester asked. Every bug and check links to
- * its place in the report, once for a person (the web app) and once for a
- * coding agent (JSON, no login). The tester's own summary stays in the
- * report. Long lists are cut; the report has everything.
+ * The result, for the PR comment and the job summary: verdict, one table of
+ * the checks and the questions the tester asked. Every check links to its
+ * place in the report, once for a person (the web app) and once for a coding
+ * agent (JSON, no login). The tester's summary and the bugs stay in the
+ * report: a failed check's links open on the bug that explains it. Long lists
+ * are cut; the report has everything.
  */
 export function resultMarkdown(
   state: FeatureTestState,
@@ -144,38 +144,21 @@ export function resultMarkdown(
   }
   if (state.error) lines.push('', quote(state.error));
 
-  // One table for all three sections, so their columns line up: GitHub sizes
-  // each table to its own content, and separate ones come out in three widths.
-  const { byBug, unexplained, blocked, passed } = sortChecks(state);
-  const rows: string[] = [];
-  if (state.bugs.length || unexplained.length) {
-    rows.push(sectionRow('Bugs derived from failed checks', state.bugs.length));
-    state.bugs.slice(0, MAX_BUGS).forEach((bug, index) => {
-      const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
-      rows.push(
-        `| **Bug** | **${cell(bug.title)}**${severity} | ${linkCells(bug)} |`,
-        ...(byBug[index] ?? []).map(checkRow),
-      );
-    });
-    if (state.bugs.length > MAX_BUGS)
-      rows.push(`| ... | and ${state.bugs.length - MAX_BUGS} more | | |`);
-    if (unexplained.length) {
-      // A failed check the tester tied to no bug still belongs with the failures.
-      rows.push(
-        '| | _Failed checks with no bug named_ | | |',
-        ...unexplained.map(checkRow),
-      );
-    }
-  }
-  rows.push(...checkSection('Blocked checks', blocked));
-  rows.push(...checkSection('Passed checks', passed));
-  if (rows.length) {
+  if (state.checks.length) {
     lines.push(
       '',
-      '| Result | Bug or check | Platform link | JSON link |',
+      `**Checks (${state.checks.length})**`,
+      '',
+      `| Result | Expectation | ${LINK_COLUMNS} |`,
       '| --- | --- | --- | --- |',
-      ...rows,
     );
+    for (const check of state.checks.slice(0, 15)) {
+      lines.push(
+        `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`,
+      );
+    }
+    if (state.checks.length > 15)
+      lines.push(`| ... | and ${state.checks.length - 15} more | | |`);
   }
   if (state.questions.length) {
     lines.push('', '**Questions asked during testing**');
@@ -201,66 +184,11 @@ export function resultMarkdown(
   return lines.join('\n');
 }
 
-const MAX_BUGS = 10;
-const MAX_CHECKS = 15;
-
-type Check = FeatureTestState['checks'][number];
+/** The two link columns every bug and check row ends on. */
+const LINK_COLUMNS = 'Platform link | JSON link';
 
 /**
- * The checks, by where the comment lists them. A failed check goes under the
- * bug that explains it: the bug that names it, else a bug citing the same
- * screenshot. One no bug explains is listed after the bugs. The rest are
- * passed, or blocked: anything else without a result for the feature
- * (blocked, aborted, not_run).
- */
-function sortChecks(state: FeatureTestState): {
-  byBug: Check[][];
-  unexplained: Check[];
-  blocked: Check[];
-  passed: Check[];
-} {
-  const byBug: Check[][] = state.bugs.map(() => []);
-  const unexplained: Check[] = [];
-  const blocked: Check[] = [];
-  const passed: Check[] = [];
-  state.checks.forEach((check, index) => {
-    const result = check.result.toLowerCase();
-    if (result.startsWith('pass')) return passed.push(check);
-    if (!result.startsWith('fail')) return blocked.push(check);
-    let owner = state.bugs.findIndex((bug) => bug.check === index + 1);
-    if (owner === -1 && check.shot > 0) {
-      owner = state.bugs.findIndex(
-        (bug) => bug.check === 0 && bug.shot === check.shot,
-      );
-    }
-    return (byBug[owner] ?? unexplained).push(check);
-  });
-  return { byBug, unexplained, blocked, passed };
-}
-
-function checkRow(check: Check): string {
-  return `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`;
-}
-
-/** The row that opens a section of the table. */
-function sectionRow(title: string, count: number): string {
-  return `| | **${title} (${count})** | | |`;
-}
-
-/** One section of checks as table rows; nothing when it has none. */
-function checkSection(title: string, checks: Check[]): string[] {
-  if (!checks.length) return [];
-  const rows = [
-    sectionRow(title, checks.length),
-    ...checks.slice(0, MAX_CHECKS).map(checkRow),
-  ];
-  if (checks.length > MAX_CHECKS)
-    rows.push(`| ... | and ${checks.length - MAX_CHECKS} more | | |`);
-  return rows;
-}
-
-/**
- * The two link cells of one bug or check: the report in the web app, opened
+ * The two link cells of one check: the report in the web app, opened
  * on it, and the same place as JSON for a coding agent. A cell is empty when
  * the API sent no such link.
  */
