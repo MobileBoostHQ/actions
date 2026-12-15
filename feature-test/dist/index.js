@@ -34908,22 +34908,28 @@ function resultMarkdown(state, outcome) {
     }
     if (state.error)
         lines.push('', quote(state.error));
+    // One table for all three sections, so their columns line up: GitHub sizes
+    // each table to its own content, and separate ones come out in three widths.
     const { byBug, unexplained, blocked, passed } = sortChecks(state);
+    const rows = [];
     if (state.bugs.length || unexplained.length) {
-        lines.push('', `**Bugs derived from failed checks (${state.bugs.length})**`, '', `| | Bug and its failed checks | ${LINK_COLUMNS} |`, '| --- | --- | --- | --- |');
+        rows.push(sectionRow('Bugs derived from failed checks', state.bugs.length));
         state.bugs.slice(0, MAX_BUGS).forEach((bug, index) => {
             const severity = bug.severity ? ` _(${line(bug.severity)})_` : '';
-            lines.push(`| **Bug** | **${cell(bug.title)}**${severity} | ${linkCells(bug)} |`, ...(byBug[index] ?? []).map(checkRow));
+            rows.push(`| **Bug** | **${cell(bug.title)}**${severity} | ${linkCells(bug)} |`, ...(byBug[index] ?? []).map(checkRow));
         });
         if (state.bugs.length > MAX_BUGS)
-            lines.push(`| ... | and ${state.bugs.length - MAX_BUGS} more | | |`);
+            rows.push(`| ... | and ${state.bugs.length - MAX_BUGS} more | | |`);
         if (unexplained.length) {
             // A failed check the tester tied to no bug still belongs with the failures.
-            lines.push('| | **Failed checks with no bug named** | | |', ...unexplained.map(checkRow));
+            rows.push('| | _Failed checks with no bug named_ | | |', ...unexplained.map(checkRow));
         }
     }
-    lines.push(...checkTable('Blocked checks', blocked));
-    lines.push(...checkTable('Passed checks', passed));
+    rows.push(...checkSection('Blocked checks', blocked));
+    rows.push(...checkSection('Passed checks', passed));
+    if (rows.length) {
+        lines.push('', '| Result | Bug or check | Platform link | JSON link |', '| --- | --- | --- | --- |', ...rows);
+    }
     if (state.questions.length) {
         lines.push('', '**Questions asked during testing**');
         for (const q of state.questions.slice(0, 5)) {
@@ -34973,24 +34979,22 @@ function sortChecks(state) {
 function checkRow(check) {
     return `| ${cell(check.result || '-')} | ${cell(check.expectation)} | ${linkCells(check)} |`;
 }
-/** One section of checks as a table; nothing when it has none. */
-function checkTable(title, checks) {
+/** The row that opens a section of the table. */
+function sectionRow(title, count) {
+    return `| | **${title} (${count})** | | |`;
+}
+/** One section of checks as table rows; nothing when it has none. */
+function checkSection(title, checks) {
     if (!checks.length)
         return [];
-    const lines = [
-        '',
-        `**${title} (${checks.length})**`,
-        '',
-        `| Result | Expectation | ${LINK_COLUMNS} |`,
-        '| --- | --- | --- | --- |',
+    const rows = [
+        sectionRow(title, checks.length),
         ...checks.slice(0, MAX_CHECKS).map(checkRow),
     ];
     if (checks.length > MAX_CHECKS)
-        lines.push(`| ... | and ${checks.length - MAX_CHECKS} more | | |`);
-    return lines;
+        rows.push(`| ... | and ${checks.length - MAX_CHECKS} more | | |`);
+    return rows;
 }
-/** The two link columns every bug and check row ends on. */
-const LINK_COLUMNS = 'Platform link | JSON link';
 /**
  * The two link cells of one bug or check: the report in the web app, opened
  * on it, and the same place as JSON for a coding agent. A cell is empty when

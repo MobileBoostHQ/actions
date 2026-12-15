@@ -358,16 +358,16 @@ describe('the report', () => {
     expect(md.startsWith(COMMENT_MARKER)).toBe(true);
     expect(md).toContain('❌ **Failed** on Pixel 9 15 in 12m 34s');
     expect(md).not.toContain('Search ignores case.');
-    expect(md).toContain('**Bugs derived from failed checks (1)**');
     expect(md).toContain(
-      '| | Bug and its failed checks | Platform link | JSON link |',
+      '| Result | Bug or check | Platform link | JSON link |',
     );
+    expect(md).toContain('| | **Bugs derived from failed checks (1)** | | |');
     expect(md).toContain(
       '| **Bug** | **Lowercase search finds nothing** _(major)_ |  |  |',
     );
     // The bug names no check, so the failed one is listed after the bugs.
     expect(md).toContain(
-      '| | **Failed checks with no bug named** | | |\n' +
+      '| | _Failed checks with no bug named_ | | |\n' +
         '| failed | Finds \\| "Drill" |  |  |',
     );
     expect(md).toContain('**Questions asked during testing**');
@@ -463,28 +463,23 @@ describe('the report', () => {
       }),
       'failed',
     );
-    const rows = md
-      .split('\n')
-      .filter((row) => row.startsWith('|') || row.startsWith('**'));
+    // One table: its sections share their column widths.
+    const rows = md.split('\n').filter((row) => row.startsWith('|'));
     expect(rows).toEqual([
-      '**Bugs derived from failed checks (3)**',
-      '| | Bug and its failed checks | Platform link | JSON link |',
+      '| Result | Bug or check | Platform link | JSON link |',
       '| --- | --- | --- | --- |',
+      '| | **Bugs derived from failed checks (3)** | | |',
       '| **Bug** | **Named** _(major)_ |  |  |',
       '| fail | saves |  |  |',
       '| **Bug** | **By shot** |  |  |',
       '| fail | syncs |  |  |',
       '| **Bug** | **Outside** _(minor)_ |  |  |',
-      '| | **Failed checks with no bug named** | | |',
+      '| | _Failed checks with no bug named_ | | |',
       '| fail | exports |  |  |',
-      '**Blocked checks (2)**',
-      '| Result | Expectation | Platform link | JSON link |',
-      '| --- | --- | --- | --- |',
+      '| | **Blocked checks (2)** | | |',
       '| blocked | rotates |  |  |',
       '| not_run | prints |  |  |',
-      '**Passed checks (1)**',
-      '| Result | Expectation | Platform link | JSON link |',
-      '| --- | --- | --- | --- |',
+      '| | **Passed checks (1)** | | |',
       '| pass | opens |  |  |',
     ]);
   });
